@@ -262,11 +262,12 @@ mod tests {
             label: "Access token".into(),
             value: "password123".into(),
         });
-        let entries = vec![
-            token_only,
-            create_test_entry("2", "GitHub", "", ""),
-            create_test_entry("3", "Mail", "user", "Tr0ub4dor&3!p@ss"),
-        ];
+        let mut mail = create_test_entry("3", "Mail", "user", "Tr0ub4dor&3!p@ss");
+        mail.fields.push(crate::vault::CustomField {
+            label: "Recovery code".into(),
+            value: "password123".into(),
+        });
+        let entries = vec![token_only, create_test_entry("2", "GitHub", "", ""), mail];
         let checker = StubBreachChecker {
             results: vec![(String::new(), 1), ("password123".into(), 1)],
         };
