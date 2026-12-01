@@ -61,6 +61,9 @@ pub struct EntryPreview {
     pub url: Option<String>,
     pub icon_url: Option<String>,
     pub has_totp: bool,
+    /// Whether Enter has a password to copy. The password stays in the Workspace.
+    #[serde(default)]
+    pub has_password: bool,
     /// Custom Field labels, in order. Values stay in the Workspace.
     #[serde(default)]
     pub field_labels: Vec<String>,
@@ -75,6 +78,7 @@ impl From<&Entry> for EntryPreview {
             url: entry.url.clone(),
             icon_url: entry.icon_url.clone(),
             has_totp: entry.totp_secret.is_some(),
+            has_password: !entry.password.is_empty(),
             field_labels: entry
                 .fields
                 .iter()

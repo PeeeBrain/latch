@@ -74,6 +74,7 @@ mod tests {
         assert!(!json.contains("GEZDGNBVGY3TQOJQ"));
         assert!(!json.contains("totp_secret"));
         assert_eq!(results[0].field_labels, ["Access token"]);
+        assert!(results[0].has_password);
         assert!(!json.contains("hf_token_value"));
         assert_eq!(search(&mut workspace, "Access").unwrap().len(), 0);
         assert_eq!(search(&mut workspace, "E").unwrap().len(), 1);
