@@ -52,9 +52,14 @@ pub struct TextInput {
     last_bounds: Option<Bounds<Pixels>>,
     scroll: Pixels,
     is_selecting: bool,
-    /// Ctrl/Cmd+Shift+H is down; X11 reports its repeats as fresh presses.
-    peek_held: bool,
 }
+
+/// Set while Ctrl/Cmd+Shift+H is down, so its repeats never toggle again. X11
+/// reports repeats as fresh presses, and one may land in another field after a
+/// click, so this is shared by every field. Any key release clears it.
+#[derive(Default)]
+struct PeekHeld(bool);
+impl gpui_kit::Global for PeekHeld {}
 
 impl TextInput {
     pub fn new(label: &str, masked: bool, cx: &mut Context<Self>) -> Self {
@@ -73,7 +78,6 @@ impl TextInput {
             last_bounds: None,
             scroll: px(0.),
             is_selecting: false,
-            peek_held: false,
         }
     }
     /// Borderless, larger variant for the shell header search.
@@ -101,8 +105,7 @@ impl TextInput {
     }
 
     /// Ctrl/Cmd+Shift+H toggles an editable secret once per press; a held
-    /// key's repeats are swallowed until H is released, so release timing
-    /// never decides the state.
+    /// key's repeats are swallowed, so release timing never decides the state.
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let chord = gpui_kit::Modifiers {
             shift: true,
@@ -114,22 +117,21 @@ impl TextInput {
             && event.keystroke.modifiers == chord
         {
             cx.stop_propagation();
-            if !event.is_held && !self.peek_held {
-                self.peek_held = true;
+            let held = cx.default_global::<PeekHeld>();
+            if !event.is_held && !held.0 {
+                held.0 = true;
                 self.toggle_mask(cx);
             }
         }
     }
 
-    fn on_key_up(&mut self, event: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        if event.keystroke.key == "h" {
-            self.peek_held = false;
-        }
+    fn on_key_up(&mut self, _: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.default_global::<PeekHeld>().0 = false;
     }
     /// Masks a shown editable secret again.
     pub fn hide(&mut self, cx: &mut Context<Self>) {
         // Its key-up may go to another window.
-        self.peek_held = false;
+        cx.default_global::<PeekHeld>().0 = false;
         if self.secret && !self.read_only && !self.masked {
             self.set_masked(true, cx);
         }
@@ -878,13 +880,9 @@ impl Render for TextInput {
         let bare = self.bare;
         let peek = self.secret && !self.read_only;
         // A shown secret hides again once its field loses focus, which redraws.
-        if peek && !self.focus_handle.is_focused(window) {
-            // Its key-up went elsewhere.
-            self.peek_held = false;
-            if !self.masked {
-                self.masked = true;
-                self.last_layout = None;
-            }
+        if peek && !self.masked && !self.focus_handle.is_focused(window) {
+            self.masked = true;
+            self.last_layout = None;
         }
         div()
             .flex()
@@ -1110,7 +1108,10 @@ mod tests {
             });
         }
         assert_eq!(shown(cx), "hunter2");
-        cx.simulate_event(KeyUpEvent { keystroke: chord });
+        // Any release ends the hold; with Dvorak-QWERTY ⌘ it may not report "h".
+        cx.simulate_event(KeyUpEvent {
+            keystroke: gpui_kit::Keystroke::parse("d").unwrap(),
+        });
         cx.update(|window, cx| window.press("secondary-shift-h", cx));
         assert_eq!(shown(cx), "•••••••");
         // A new value hides a shown secret again.
