@@ -466,7 +466,14 @@ impl Latch {
                         .on_click(
                             cx.listener(|this, _, window, cx| this.submit(&Submit, window, cx)),
                         )
-                        .child(label)
+                        .child(
+                            div()
+                                .max_w(px(240.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(label),
+                        )
                         .children(kbd(p, "enter")),
                 )
             };
@@ -909,12 +916,13 @@ impl Latch {
                     .child(ui::tile(p, icon, None))
                     .child(
                         div()
-                            .w(px(96.))
+                            .min_w(px(96.))
+                            .max_w(relative(0.4))
                             .flex_shrink_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .child(label),
+                            .child(label.clone()),
                     )
                     .child(
                         div()
@@ -926,22 +934,28 @@ impl Latch {
                             .text_color(p.color(Color::Muted))
                             .child(field.clone()),
                     )
-                    .child(self.button(
-                        reveal_id,
-                        Some(if revealed { Icon::Clock } else { Icon::Eye }),
-                        if revealed { "Visible" } else { "Reveal" },
-                        ButtonKind::Ghost,
-                        move |this, _, cx| this.show_secret(Some(index), cx),
-                        cx,
-                    ))
-                    .child(self.button(
-                        copy_id,
-                        Some(Icon::Copy),
-                        "Copy",
-                        ButtonKind::Ghost,
-                        move |this, _, cx| this.copy_selected(copyable.clone(), cx),
-                        cx,
-                    )),
+                    .child(
+                        self.button(
+                            reveal_id,
+                            Some(if revealed { Icon::Clock } else { Icon::Eye }),
+                            if revealed { "Visible" } else { "Reveal" },
+                            ButtonKind::Ghost,
+                            move |this, _, cx| this.show_secret(Some(index), cx),
+                            cx,
+                        )
+                        .accessibility_label(format!("Reveal {label}")),
+                    )
+                    .child(
+                        self.button(
+                            copy_id,
+                            Some(Icon::Copy),
+                            "Copy",
+                            ButtonKind::Ghost,
+                            move |this, _, cx| this.copy_selected(copyable.clone(), cx),
+                            cx,
+                        )
+                        .accessibility_label(format!("Copy {label}")),
+                    ),
             );
         }
         if let Some(url) = entry.url.clone() {

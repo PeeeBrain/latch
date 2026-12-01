@@ -126,7 +126,18 @@ impl Copyable {
             Self::Username => "Copy username".into(),
             Self::Password => "Copy password".into(),
             Self::Totp => "Copy one-time code".into(),
-            Self::Field(label) => format!("Copy {label}").into(),
+            Self::Field(label) => {
+                let action = format!("Copy {label}");
+                // A field named like a built-in copy says so, so no two actions share a name.
+                if [Self::Username, Self::Password, Self::Totp]
+                    .iter()
+                    .any(|builtin| builtin.action().eq_ignore_ascii_case(&action))
+                {
+                    format!("{action} field").into()
+                } else {
+                    action.into()
+                }
+            }
         }
     }
 }
@@ -526,7 +537,10 @@ impl Latch {
         self.focus_first(window, cx);
     }
     fn focus_first(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(field) = self.fields.first() {
+        // Details inputs are read-only and an empty password is not drawn.
+        if let Some(field) = self.fields.first()
+            && self.page != Page::Details
+        {
             window.focus(&field.read(cx).focus_handle(cx), cx);
         } else {
             window.focus(&self.focus, cx);
@@ -849,7 +863,12 @@ impl Latch {
             .reveal_until
             .is_some_and(|(_, deadline)| SystemTime::now() >= deadline)
         {
-            self.show_secret(None, cx);
+            // Settings reuses `fields` without closing the Credential; leave those alone.
+            if matches!(self.page, Page::Details | Page::Actions) {
+                self.show_secret(None, cx);
+            } else {
+                self.reveal_until = None;
+            }
         }
         // ponytail: poll one small managed file each second; use an OS watcher if
         // appearance editing ever needs sub-second updates. Parent replacement is detected.
@@ -999,13 +1018,15 @@ impl Latch {
         self.auth_fields(window, cx);
         cx.notify();
     }
-    fn selected_id(&self) -> Option<String> {
+    /// The Credential open in Details, else the visible Browse selection.
+    fn selected_id(&self, cx: &App) -> Option<String> {
         self.detail
             .as_ref()
             .map(|entry| entry.id.clone())
             .or_else(|| {
                 self.previews
                     .get(self.selected)
+                    .filter(|_| self.selected < self.shown_previews(cx))
                     .map(|entry| entry.id.clone())
             })
     }
@@ -1164,7 +1185,7 @@ impl Latch {
         match id {
             "generator" => self.open_generator(window, cx),
             "details" => {
-                if let Some(id) = self.selected_id() {
+                if let Some(id) = self.selected_id(cx) {
                     self.work(cx, move |vault| {
                         vault.with_vault(|_, workspace| {
                             vault::entries::get_full(workspace, &id).map(Reply::Detail)
@@ -1185,7 +1206,7 @@ impl Latch {
     /// Copies from the selected Credential through ClipboardGuard. An empty
     /// username or password is refused rather than clearing the clipboard.
     fn copy_selected(&mut self, copyable: Copyable, cx: &mut Context<Self>) {
-        let Some(id) = self.selected_id() else {
+        let Some(id) = self.selected_id(cx) else {
             return;
         };
         self.work(cx, move |vault| {
@@ -1249,11 +1270,12 @@ impl Latch {
                 .iter()
                 .map(|field| field.label.clone())
                 .collect(),
-            None => self
+            None if self.selected < self.shown_previews(cx) => self
                 .previews
                 .get(self.selected)
                 .map(|entry| entry.field_labels.clone())
                 .unwrap_or_default(),
+            None => Vec::new(),
         };
         let split = COMMANDS
             .iter()
@@ -1369,7 +1391,7 @@ impl Latch {
             self.form(Some(entry), window, cx);
             return;
         }
-        if let Some(id) = self.selected_id() {
+        if let Some(id) = self.selected_id(cx) {
             let vault = self.vault.clone();
             if let Ok(mut vault) = vault.try_lock() {
                 match vault.with_vault(|_, workspace| vault::entries::get_full(workspace, &id)) {
@@ -1530,7 +1552,7 @@ impl Latch {
                 }
             }
             Page::Delete => {
-                if let Some(id) = self.selected_id() {
+                if let Some(id) = self.selected_id(cx) {
                     self.work(cx, move |vault| {
                         vault.with_vault(|storage, workspace| {
                             vault::entries::delete(workspace, storage, &id)?;

@@ -8,7 +8,7 @@ A Credential can hold Custom Fields: labeled, always-masked, single-line secrets
 - `field-remove` removes a pair; the rest keep their order.
 - `field-only` saves a Credential with only a title and a Custom Field.
 - `field-details` shows each field masked, reveals one at a time, and copies it.
-- `field-actions` lists `Copy ‹label›` in Ctrl+K; the filter finds it and Enter copies it.
+- `field-actions` lists `Copy ‹label›` in Ctrl+K; the filter finds it and Enter copies it. A field named like a built-in copy reads `Copy ‹label› field`, and a `>` query hides the selection, so no field copy is offered.
 - `field-enter` makes Enter copy the first field when there is no password, and the footer says so.
 - `field-subtitle` shows field labels in Browse when there is no username.
 
@@ -97,6 +97,12 @@ type tok
 shot actions-after-remove
 press enter
 expect clipboard hf_write_value
+# field-actions: a `>` query shows commands only, so no field copy is offered.
+press ctrl-a
+type >lock
+press ctrl-k
+type tok
+shot actions-command-mode
 ```
 
 ## Gotchas
