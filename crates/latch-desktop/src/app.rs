@@ -120,25 +120,19 @@ impl Copyable {
             labels.next().map(|label| Self::Field(label.to_owned()))
         }
     }
-    /// The action's name, such as "Copy password" or "Copy EAS token".
-    fn action(&self) -> SharedString {
+    /// What it copies, such as "password" or “EAS token”. A Custom Field label
+    /// is quoted, so it never reads like a built-in copy or another field.
+    fn name(&self) -> String {
         match self {
-            Self::Username => "Copy username".into(),
-            Self::Password => "Copy password".into(),
-            Self::Totp => "Copy one-time code".into(),
-            Self::Field(label) => {
-                let action = format!("Copy {label}");
-                // A field named like a built-in copy says so, so no two actions share a name.
-                if [Self::Username, Self::Password, Self::Totp]
-                    .iter()
-                    .any(|builtin| builtin.action().eq_ignore_ascii_case(&action))
-                {
-                    format!("{action} field").into()
-                } else {
-                    action.into()
-                }
-            }
+            Self::Username => "username".into(),
+            Self::Password => "password".into(),
+            Self::Totp => "one-time code".into(),
+            Self::Field(label) => format!("“{label}”"),
         }
+    }
+    /// The action's name, such as "Copy password" or "Copy “EAS token”".
+    fn action(&self) -> SharedString {
+        format!("Copy {}", self.name()).into()
     }
 }
 /// A row of the Actions panel.
@@ -863,12 +857,7 @@ impl Latch {
             .reveal_until
             .is_some_and(|(_, deadline)| SystemTime::now() >= deadline)
         {
-            // Settings reuses `fields` without closing the Credential; leave those alone.
-            if matches!(self.page, Page::Details | Page::Actions) {
-                self.show_secret(None, cx);
-            } else {
-                self.reveal_until = None;
-            }
+            self.show_secret(None, cx);
         }
         // ponytail: poll one small managed file each second; use an OS watcher if
         // appearance editing ever needs sub-second updates. Parent replacement is detected.
@@ -1023,12 +1012,13 @@ impl Latch {
         self.detail
             .as_ref()
             .map(|entry| entry.id.clone())
-            .or_else(|| {
-                self.previews
-                    .get(self.selected)
-                    .filter(|_| self.selected < self.shown_previews(cx))
-                    .map(|entry| entry.id.clone())
-            })
+            .or_else(|| self.selected_preview(cx).map(|entry| entry.id.clone()))
+    }
+    /// The highlighted Browse Credential, unless a `>` query hides it.
+    fn selected_preview(&self, cx: &App) -> Option<&EntryPreview> {
+        self.previews
+            .get(self.selected)
+            .filter(|_| self.selected < self.shown_previews(cx))
     }
     /// Credential rows visible in the root list; a `>` query lists commands only.
     fn shown_previews(&self, cx: &App) -> usize {
@@ -1138,7 +1128,10 @@ impl Latch {
         }
         cx.notify();
     }
+    /// Actions floats over Browse and acts on its highlighted Credential, so a
+    /// Credential open in Details closes first, as Escape would.
     fn open_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_credential();
         let filter = self
             .query
             .read(cx)
@@ -1248,14 +1241,12 @@ impl Latch {
                     entry.fields.iter().map(|field| field.label.as_str()),
                 )
             }),
-            Page::Browse if self.selected < self.shown_previews(cx) => {
-                self.previews.get(self.selected).and_then(|entry| {
-                    Copyable::primary(
-                        entry.has_password,
-                        entry.field_labels.iter().map(String::as_str),
-                    )
-                })
-            }
+            Page::Browse => self.selected_preview(cx).and_then(|entry| {
+                Copyable::primary(
+                    entry.has_password,
+                    entry.field_labels.iter().map(String::as_str),
+                )
+            }),
             _ => None,
         }
     }
@@ -1264,19 +1255,10 @@ impl Latch {
     /// the selected Credential follows the built-in copy commands.
     fn palette_items(&self, cx: &App) -> Vec<(usize, PaletteItem)> {
         let filter = self.action_query.read(cx).value().trim().to_lowercase();
-        let labels: Vec<String> = match &self.detail {
-            Some(entry) => entry
-                .fields
-                .iter()
-                .map(|field| field.label.clone())
-                .collect(),
-            None if self.selected < self.shown_previews(cx) => self
-                .previews
-                .get(self.selected)
-                .map(|entry| entry.field_labels.clone())
-                .unwrap_or_default(),
-            None => Vec::new(),
-        };
+        let labels = self
+            .selected_preview(cx)
+            .map(|entry| entry.field_labels.clone())
+            .unwrap_or_default();
         let split = COMMANDS
             .iter()
             .position(|command| command.id == "totp")
@@ -1690,6 +1672,7 @@ impl Latch {
             return;
         }
         if !matches!(self.page, Page::Locked | Page::Setup) {
+            self.close_credential();
             self.page = Page::Settings;
             window.focus(&self.focus, cx);
             cx.notify();

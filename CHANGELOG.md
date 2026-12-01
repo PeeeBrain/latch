@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Custom Fields: add labeled secrets such as access tokens to any Credential with "Add field". Details shows each one masked with its own Reveal and Copy, and Ctrl+K lists "Copy ‹label›" for each. A Credential no longer needs a password if it has a Custom Field; Enter then copies its first field, and the footer names what Enter copies.
+- Custom Fields: add labeled secrets such as access tokens to any Credential with "Add field". Details shows each one masked with its own Reveal and Copy, and Ctrl+K lists Copy “‹label›” for each. A Credential no longer needs a password if it has a Custom Field; Enter then copies its first field, and the footer names what Enter copies.
 
 ### Changed
 - A Credential's username is optional.

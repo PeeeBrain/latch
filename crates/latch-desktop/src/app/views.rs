@@ -898,6 +898,8 @@ impl Latch {
                 continue;
             }
             let revealed = self.reveal_until.is_some_and(|(shown, _)| shown == index);
+            let name = copyable.name();
+            let copy_label = copyable.action();
             // The password keeps its original ids; Custom Fields are numbered.
             let (reveal_id, copy_id) = match index {
                 0 => ("reveal".into(), "copy".into()),
@@ -943,7 +945,7 @@ impl Latch {
                             move |this, _, cx| this.show_secret(Some(index), cx),
                             cx,
                         )
-                        .accessibility_label(format!("Reveal {label}")),
+                        .accessibility_label(format!("Reveal {name}")),
                     )
                     .child(
                         self.button(
@@ -954,7 +956,7 @@ impl Latch {
                             move |this, _, cx| this.copy_selected(copyable.clone(), cx),
                             cx,
                         )
-                        .accessibility_label(format!("Copy {label}")),
+                        .accessibility_label(copy_label),
                     ),
             );
         }
