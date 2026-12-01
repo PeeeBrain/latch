@@ -7,7 +7,6 @@ native:
   - 'rust-toolchain.toml'
   - '.github/workflows/ci.yml'
   - '.github/workflows/native-package.yml'
-  - '.github/actions/**'
   - '.github/ci-filters.yml'
 
 packages:

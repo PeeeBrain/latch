@@ -34,7 +34,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Installed by .github/actions/linux-deps.
   LINUX_PACKAGES: clang cmake pkg-config libasound2-dev libfontconfig1-dev libfreetype-dev libssl-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libx11-xcb-dev libgtk-3-dev libayatana-appindicator3-dev libfuse2
 
 # Each job builds one profile and feature set, so its cache holds one copy of the deps.
@@ -51,7 +50,8 @@ jobs:
       # No debuginfo: about half the target dir, so faster links and cache restores.
       CARGO_PROFILE_DEV_DEBUG: 0
     steps:
-      - name: Skip Defender scans of build output
+      - &defender
+        name: Skip Defender scans of build output
         if: runner.os == 'Windows'
         shell: pwsh
         run: Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
@@ -67,10 +67,46 @@ jobs:
           # Only main CI writes caches; PRs and releases consume them.
           save-if: ${{ inputs.save-cache }}
           cache-bin: false
-      - uses: ./.github/actions/linux-deps
+      # Linux packages live here, not in a local action, so release retries of older
+      # tags (which check out the tag) still find them. The Ubuntu mirror has taken
+      # 8 minutes to serve these, so apt's lists and downloads are cached. The key covers
+      # the image's installed packages and the week, so cached lists are at most a week old.
+      - &apt-key
+        name: Linux package cache key
         if: runner.os == 'Linux'
+        id: apt
+        run: echo "key=apt-$(date +%G-%V)-$(dpkg-query -W | sha256sum | cut -c1-16)-$(echo "$LINUX_PACKAGES" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - &apt-restore
+        if: runner.os == 'Linux'
+        id: apt-cache
+        uses: actions/cache/restore@v4
         with:
-          save: ${{ inputs.save-cache }}
+          path: ~/apt
+          key: ${{ steps.apt.outputs.key }}
+      - &apt-install
+        name: Linux dependencies
+        if: runner.os == 'Linux'
+        env:
+          # The AppImage bundles these libraries, so releases fetch fresh lists.
+          REFRESH: ${{ inputs.release-tag != '' || inputs.sign }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/apt/archives/partial ~/apt/lists/partial
+          apt=(sudo apt-get -o Dir::Cache::Archives="$HOME/apt/archives" -o Dir::State::Lists="$HOME/apt/lists")
+          if [ "$REFRESH" = true ]; then
+            "${apt[@]}" update --error-on=any
+          elif ! compgen -G "$HOME/apt/lists/*_Packages" > /dev/null; then
+            "${apt[@]}" update
+          fi
+          # shellcheck disable=SC2086 # one word per package
+          "${apt[@]}" install -y $LINUX_PACKAGES
+          sudo chown -R "$USER" ~/apt
+      - &apt-save
+        if: runner.os == 'Linux' && inputs.save-cache && steps.apt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/apt
+          key: ${{ steps.apt.outputs.key }}
       - name: Check formatting
         run: cargo fmt --all -- --check
       # Clippy type-checks every target, so a separate cargo check adds nothing.
@@ -119,10 +155,7 @@ jobs:
             formats: deb,appimage
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Skip Defender scans of build output
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
+      - *defender
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.release-tag || github.sha }}
@@ -136,11 +169,10 @@ jobs:
           shared-key: native-release
           save-if: ${{ inputs.save-cache }}
           cache-bin: false
-      - uses: ./.github/actions/linux-deps
-        if: runner.os == 'Linux'
-        with:
-          save: ${{ inputs.save-cache }}
-          refresh: ${{ inputs.release-tag != '' || inputs.sign }}
+      - *apt-key
+      - *apt-restore
+      - *apt-install
+      - *apt-save
       - name: Build native application on CI
         run: cargo build -p latch-desktop --release --locked
       - name: Upload review executable
