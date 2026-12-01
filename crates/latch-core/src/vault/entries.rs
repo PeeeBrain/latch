@@ -86,11 +86,11 @@ fn validate(entry: &mut Entry) -> Result<(), String> {
         ("Username", &mut entry.username, 256),
         ("Password", &mut entry.password, 1024),
     ] {
-        if value.trim().is_empty() {
-            value.clear();
-        }
         if value.len() > limit {
             return Err(format!("{name} must be at most {limit} bytes"));
+        }
+        if value.trim().is_empty() {
+            value.clear();
         }
     }
     if entry.password.is_empty() && entry.fields.is_empty() {
@@ -414,6 +414,19 @@ mod tests {
             credential.fields = fields;
             assert!(update(&mut workspace, &storage, credential).is_err());
             assert!(workspace.credentials[0].fields.is_empty());
+        }
+
+        // Blank slots still respect their byte caps before becoming empty.
+        for (username, password) in [
+            (" ".repeat(257), String::new()),
+            (String::new(), " ".repeat(1025)),
+        ] {
+            let (storage, _dir) = test_storage();
+            let mut workspace = unlocked_workspace();
+            let mut credential = replacement(None);
+            credential.fields = vec![field("Token", "value")];
+            (credential.username, credential.password) = (username, password);
+            assert!(update(&mut workspace, &storage, credential).is_err());
         }
 
         // Distinct under Unicode case folding, so both may be kept.
