@@ -92,17 +92,6 @@ pub struct EncryptedVault {
     pub data: crate::crypto::aead::EncryptedData,
 }
 
-impl EncryptedVault {
-    /// Refuses a Vault written by a newer Latch, whose data this build could
-    /// drop on the next save. Every version Latch has written still opens.
-    pub fn check_version(&self) -> Result<(), String> {
-        match self.version.as_str() {
-            "1" | "2" | VAULT_VERSION => Ok(()),
-            _ => Err("This vault needs a newer version of Latch. Update Latch to open it.".into()),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct AliasConfig {
     pub provider_id: String,

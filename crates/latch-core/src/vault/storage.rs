@@ -2,7 +2,7 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 
-use super::EncryptedVault;
+use super::{EncryptedVault, VAULT_VERSION};
 
 pub struct VaultStorage {
     pub path: PathBuf,
@@ -42,12 +42,15 @@ impl VaultStorage {
     }
 
     /// Inspect without treating corrupt or inaccessible files as a new vault.
+    /// Every read goes through here, so a Vault from a newer Latch is refused
+    /// before Access, a save, or a Rotate can touch it.
     pub fn inspect(&self) -> Result<Option<EncryptedVault>, String> {
         let content = match fs::read_to_string(&self.path) {
             Ok(content) => content,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(format!("Failed to read vault: {error}")),
         };
+        check_version(&content)?;
         serde_json::from_str(&content)
             .map(Some)
             .map_err(|error| format!("Failed to parse vault: {error}"))
@@ -68,6 +71,21 @@ impl VaultStorage {
             .persist(&self.path)
             .map_err(|e| format!("Failed to replace vault: {e}"))?;
         Ok(())
+    }
+}
+
+/// Reads only the version, so a newer Vault is refused even if the rest of its
+/// header changed shape. Every version Latch has written still opens.
+fn check_version(content: &str) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    struct Header {
+        version: String,
+    }
+    let header: Header =
+        serde_json::from_str(content).map_err(|error| format!("Failed to parse vault: {error}"))?;
+    match header.version.as_str() {
+        "1" | "2" | VAULT_VERSION => Ok(()),
+        _ => Err("This vault needs a newer version of Latch. Update Latch to open it.".into()),
     }
 }
 

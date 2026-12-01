@@ -12,6 +12,8 @@ pub fn rotate(
     new_salt: &str,
 ) -> Result<(), String> {
     workspace.check_session()?;
+    // Never replace a Vault a newer Latch wrote during this Session.
+    storage.inspect()?;
 
     let vault_data = VaultData::from_workspace(workspace);
     let json = zeroize::Zeroizing::new(

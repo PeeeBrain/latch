@@ -45,8 +45,6 @@ impl VaultCoordinator {
         }
 
         let vault = self.storage.read()?;
-        // Before key derivation: a newer Vault is not a failed attempt.
-        vault.check_version()?;
         let key = zeroize::Zeroizing::new(
             Authenticator::derive_key(credential, &vault.kdf, &vault.salt)
                 .map_err(|error| self.record_failed_access(error.to_string()))?,
@@ -200,18 +198,21 @@ mod tests {
     }
 
     #[test]
-    fn access_refuses_newer_vaults_without_a_lockout_and_opens_known_versions() {
+    fn newer_vaults_are_refused_without_a_lockout_and_never_overwritten() {
         let (_directory, storage) = password_vault("correct");
         let path = storage.path.clone();
         let set_version = |version: &str| {
-            let reader = VaultStorage { path: path.clone() };
-            let mut vault = reader.read().unwrap();
-            vault.version = version.into();
-            reader.write(&vault).unwrap();
+            let mut vault: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            vault["version"] = version.into();
+            // A newer Vault may change more than its version.
+            vault["data"] = serde_json::json!({ "format": "unknown" });
+            std::fs::write(&path, vault.to_string()).unwrap();
         };
         assert_eq!(storage.read().unwrap().version, "3");
         let mut coordinator = VaultCoordinator::new(storage, Workspace::new(), Box::new(|_| {}));
 
+        let original = std::fs::read(&path).unwrap();
         set_version("4");
         for _ in 0..2 {
             assert_eq!(
@@ -222,8 +223,12 @@ mod tests {
             );
         }
 
+        std::fs::write(&path, &original).unwrap();
         for version in ["1", "2", "3"] {
-            set_version(version);
+            let mut vault: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            vault["version"] = version.into();
+            std::fs::write(&path, vault.to_string()).unwrap();
             coordinator
                 .access(AuthCredential::Password("correct".to_string()))
                 .unwrap();
@@ -237,6 +242,23 @@ mod tests {
             let reader = VaultStorage { path: path.clone() };
             assert_eq!(reader.read().unwrap().version, "3", "saved from {version}");
         }
+
+        // A newer Latch replaced the Vault during this Session.
+        coordinator
+            .access(AuthCredential::Password("correct".to_string()))
+            .unwrap();
+        set_version("4");
+        let newer = std::fs::read(&path).unwrap();
+        coordinator
+            .with_vault(|storage, workspace| {
+                assert!(workspace.persist(storage).is_err());
+                assert!(
+                    crate::vault::rotate::password(storage, workspace, "another password").is_err()
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), newer);
     }
 
     #[test]

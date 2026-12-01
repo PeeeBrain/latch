@@ -12,7 +12,6 @@ pub fn access(
     }
 
     let vault = storage.read()?;
-    vault.check_version()?;
     let decrypted = Zeroizing::new(aead::decrypt(key, &vault.data)?);
     let vault_data: VaultData = serde_json::from_str(&decrypted)
         .map_err(|e| format!("Failed to parse vault data: {}", e))?;

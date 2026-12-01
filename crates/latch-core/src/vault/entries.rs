@@ -102,7 +102,8 @@ fn validate(entry: &mut Entry) -> Result<(), String> {
         if label.is_empty() || label.len() > 64 {
             return Err("Field labels are required and must be at most 64 bytes".into());
         }
-        if !labels.insert(label.to_lowercase()) {
+        // Upper then lower folds case pairs like ς/Σ/σ without a Unicode crate.
+        if !labels.insert(label.to_uppercase().to_lowercase()) {
             return Err(format!("Two fields are labeled \"{label}\""));
         }
         if field.value.trim().is_empty() || field.value.len() > 4096 {
@@ -405,6 +406,7 @@ mod tests {
             vec![field("Token", "line one\nline two")],
             vec![field("Token", "line one\rline two")],
             vec![field("Token", "a"), field(" token ", "b")],
+            vec![field("Σ", "a"), field("ς", "b")],
         ] {
             let (storage, _dir) = test_storage();
             let mut workspace = unlocked_workspace();
@@ -422,15 +424,17 @@ mod tests {
         workspace.credentials[0].fields = vec![field("Old", "1"), field("Kept", "2")];
 
         let mut credential = replacement(None);
-        credential.fields = vec![field("Kept", "2"), field("New", "3")];
+        credential.fields = vec![field("Kept", "changed"), field("New", "3")];
         update(&mut workspace, &storage, credential).unwrap();
+        workspace.lock();
+        super::super::access::access(&storage, &mut workspace, &[7; 32]).unwrap();
 
-        let labels: Vec<_> = workspace.credentials[0]
+        let fields: Vec<_> = workspace.credentials[0]
             .fields
             .iter()
-            .map(|field| field.label.as_str())
+            .map(|field| (field.label.as_str(), field.value.as_str()))
             .collect();
-        assert_eq!(labels, ["Kept", "New"]);
+        assert_eq!(fields, [("Kept", "changed"), ("New", "3")]);
     }
 
     #[test]
