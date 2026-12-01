@@ -2508,7 +2508,7 @@ mod tests {
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         cx.simulate_input("master password");
-        cx.simulate_keystrokes("ctrl-shift-h");
+        cx.simulate_keystrokes("secondary-shift-h");
         let shown = |cx: &mut gpui_kit::VisualTestContext| {
             cx.update(|_, cx| view.read(cx).fields[0].read(cx).display_text())
         };

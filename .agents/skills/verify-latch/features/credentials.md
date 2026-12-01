@@ -32,9 +32,9 @@ press tab
 type person@example.com
 press tab tab
 type first secret
-press ctrl-shift-h
+press secondary-shift-h
 shot password-peeked
-press ctrl-shift-h
+press secondary-shift-h
 press tab tab
 type zara.invalid
 click save-credential

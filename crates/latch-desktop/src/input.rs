@@ -6,10 +6,10 @@ use std::ops::Range;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, point,
-    prelude::*, px, relative, size,
+    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, KeyDownEvent,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill,
+    point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 use zeroize::Zeroizing;
@@ -34,7 +34,6 @@ gpui_kit::actions!(
         Paste,
         Cut,
         Copy,
-        ToggleMask,
     ]
 );
 
@@ -92,9 +91,28 @@ impl TextInput {
     }
     /// Shows or hides an editable secret. Read-only secrets are revealed by
     /// their owner, which also masks them again.
-    fn toggle_mask(&mut self, _: &ToggleMask, _: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_mask(&mut self, cx: &mut Context<Self>) {
         if self.secret && !self.read_only {
             self.set_masked(!self.masked, cx);
+        }
+    }
+
+    /// Ctrl/Cmd+Shift+H toggles an editable secret once per press; a held
+    /// key's repeats are swallowed so release timing never decides the state.
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = &keystroke.modifiers;
+        if self.secret
+            && !self.read_only
+            && keystroke.key == "h"
+            && modifiers.secondary()
+            && modifiers.shift
+            && !modifiers.alt
+        {
+            cx.stop_propagation();
+            if !event.is_held {
+                self.toggle_mask(cx);
+            }
         }
     }
     /// Masks a shown editable secret again.
@@ -821,9 +839,19 @@ impl TextInput {
                 cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     window.focus(&this.focus_handle, cx);
-                    this.toggle_mask(&ToggleMask, window, cx);
+                    this.toggle_mask(cx);
                 }),
             )
+            // Screen readers activate it the same way, without moving the cursor.
+            .on_a11y_action(gpui_kit::AccessibleAction::Click, {
+                let input = cx.entity().downgrade();
+                move |_, window, cx| {
+                    let _ = input.update(cx, |this, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        this.toggle_mask(cx);
+                    });
+                }
+            })
             .child(icon)
             .test_support()
     }
@@ -875,7 +903,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
-            .on_action(cx.listener(Self::toggle_mask))
+            .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -949,8 +977,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-c", Copy, Some("TextInput")),
         KeyBinding::new("ctrl-x", Cut, Some("TextInput")),
         KeyBinding::new("cmd-x", Cut, Some("TextInput")),
-        KeyBinding::new("ctrl-shift-h", ToggleMask, Some("TextInput")),
-        KeyBinding::new("cmd-shift-h", ToggleMask, Some("TextInput")),
     ]);
 }
 
@@ -1053,15 +1079,22 @@ mod tests {
             input.read_with(cx, |input, _| input.selected_range.clone()),
             1..3
         );
-        cx.update(|window, cx| window.press("ctrl-shift-h", cx));
+        cx.update(|window, cx| window.press("secondary-shift-h", cx));
+        assert_eq!(shown(cx), "•••••••");
+        // Holding the chord toggles once, not once per repeat.
+        cx.simulate_event(KeyDownEvent {
+            keystroke: gpui_kit::Keystroke::parse("secondary-shift-h").unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
         assert_eq!(shown(cx), "•••••••");
         // A new value hides a shown secret again.
-        cx.update(|window, cx| window.press("ctrl-shift-h", cx));
+        cx.update(|window, cx| window.press("secondary-shift-h", cx));
         input.update(cx, |input, cx| input.set_value("hunter3".into(), cx));
         assert_eq!(shown(cx), "•••••••");
         // Details owns its read-only secrets and their timed reveal.
         input.update(cx, |input, _| input.read_only());
-        cx.update(|window, cx| window.press("ctrl-shift-h", cx));
+        cx.update(|window, cx| window.press("secondary-shift-h", cx));
         assert_eq!(shown(cx), "•••••••");
     }
 }
