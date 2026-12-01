@@ -189,13 +189,20 @@ mod tests {
             icon_url: None,
             totp_secret: Some("JBSWY3DPEHPK3PXP".to_string()),
             alias_provider_id: None,
-            fields: Vec::new(),
+            fields: vec![super::CustomField {
+                label: "Token".to_string(),
+                value: "hf_secret".to_string(),
+            }],
         };
+        let mut field = entry.fields[0].clone();
 
+        field.zeroize();
         entry.zeroize();
 
+        assert!(field.value.is_empty());
         assert!(entry.password.is_empty());
         assert!(entry.totp_secret.is_none());
+        assert!(entry.fields.is_empty());
     }
 
     #[test]

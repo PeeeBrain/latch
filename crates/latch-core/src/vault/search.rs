@@ -59,6 +59,10 @@ mod tests {
     fn preview_exposes_totp_presence_without_the_secret() {
         let mut credential = entry(Some("GEZDGNBVGY3TQOJQ".to_string()));
         credential.url = Some("https://example.com/login".into());
+        credential.fields.push(crate::vault::CustomField {
+            label: "Access token".into(),
+            value: "hf_token_value".into(),
+        });
         let mut workspace = workspace_with(credential);
 
         let results = search(&mut workspace, "").unwrap();
@@ -69,6 +73,9 @@ mod tests {
         let json = serde_json::to_string(&results[0]).unwrap();
         assert!(!json.contains("GEZDGNBVGY3TQOJQ"));
         assert!(!json.contains("totp_secret"));
+        assert_eq!(results[0].field_labels, ["Access token"]);
+        assert!(!json.contains("hf_token_value"));
+        assert_eq!(search(&mut workspace, "Access").unwrap().len(), 0);
         assert_eq!(search(&mut workspace, "E").unwrap().len(), 1);
     }
 
