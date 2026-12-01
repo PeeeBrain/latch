@@ -3,12 +3,13 @@ use crate::theme::{Color, Palette};
 use crate::ui;
 use std::ops::Range;
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, point,
-    prelude::*, px, relative, size,
+    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, KeyDownEvent,
+    KeyUpEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    Pixels, Point, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle,
+    Window, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 use zeroize::Zeroizing;
@@ -53,6 +54,13 @@ pub struct TextInput {
     is_selecting: bool,
 }
 
+/// Set while Ctrl/Cmd+Shift+H is down, so its repeats never toggle again. X11
+/// reports repeats as fresh presses, and one may land in another field after a
+/// click, so this is shared by every field. Any key release clears it.
+#[derive(Default)]
+struct PeekHeld(bool);
+impl gpui_kit::Global for PeekHeld {}
+
 impl TextInput {
     pub fn new(label: &str, masked: bool, cx: &mut Context<Self>) -> Self {
         Self {
@@ -88,11 +96,55 @@ impl TextInput {
         self.last_layout = None;
         cx.notify();
     }
+    /// Shows or hides an editable secret. Read-only secrets are revealed by
+    /// their owner, which also masks them again.
+    fn toggle_mask(&mut self, cx: &mut Context<Self>) {
+        if self.secret && !self.read_only {
+            self.set_masked(!self.masked, cx);
+        }
+    }
+
+    /// Ctrl/Cmd+Shift+H toggles an editable secret once per press; a held
+    /// key's repeats are swallowed, so release timing never decides the state.
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let chord = gpui_kit::Modifiers {
+            shift: true,
+            ..gpui_kit::Modifiers::secondary_key()
+        };
+        if event.keystroke.key != "h" || event.keystroke.modifiers != chord {
+            return;
+        }
+        // Every field records the hold, so a press that began elsewhere never
+        // reveals the secret it is clicked into.
+        let held = cx.default_global::<PeekHeld>();
+        let fresh = !event.is_held && !held.0;
+        held.0 = true;
+        if self.secret && !self.read_only {
+            cx.stop_propagation();
+            if fresh {
+                self.toggle_mask(cx);
+            }
+        }
+    }
+
+    fn on_key_up(&mut self, _: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.default_global::<PeekHeld>().0 = false;
+    }
+    /// Masks a shown editable secret again.
+    pub fn hide(&mut self, cx: &mut Context<Self>) {
+        // Its key-up may go to another window.
+        cx.default_global::<PeekHeld>().0 = false;
+        if self.secret && !self.read_only && !self.masked {
+            self.set_masked(true, cx);
+        }
+    }
     pub fn composing(&self) -> bool {
         self.marked_range.is_some()
     }
+    /// Replaces the value; a secret starts masked again.
     pub fn set_value(&mut self, value: String, cx: &mut Context<Self>) {
         self.reset();
+        self.masked = self.secret;
         self.content = Zeroizing::new(value);
         self.selected_range = self.content.len()..self.content.len();
         cx.notify();
@@ -104,7 +156,7 @@ impl TextInput {
             offset
         }
     }
-    fn display_text(&self) -> SharedString {
+    pub(crate) fn display_text(&self) -> SharedString {
         if self.masked {
             "•".repeat(self.content.encode_utf16().count()).into()
         } else {
@@ -779,12 +831,61 @@ impl Element for TextElement {
     }
 }
 
+impl TextInput {
+    /// Trailing eye that shows or hides an editable secret, like Ctrl/Cmd+Shift+H.
+    /// It focuses the field but leaves the cursor and selection where they were.
+    fn peek_toggle(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = palette.color(Color::Muted);
+        let text = palette.color(Color::InputText);
+        let (icon, verb) = if self.masked {
+            (ui::Icon::Eye, "Show")
+        } else {
+            (ui::Icon::EyeOff, "Hide")
+        };
+        let label = format!("{verb} {}", self.placeholder);
+        div()
+            .id("peek")
+            .flex_shrink_0()
+            .role(gpui_kit::Role::Button)
+            .aria_label(label)
+            .cursor(CursorStyle::PointingHand)
+            .text_color(muted)
+            .hover(move |style| style.text_color(text))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.focus_handle, cx);
+                    this.toggle_mask(cx);
+                }),
+            )
+            // Screen readers activate it the same way, without moving the cursor.
+            .on_a11y_action(gpui_kit::AccessibleAction::Click, {
+                let input = cx.entity().downgrade();
+                move |_, window, cx| {
+                    let _ = input.update(cx, |this, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        this.toggle_mask(cx);
+                    });
+                }
+            })
+            .child(icon)
+            .test_support()
+    }
+}
+
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.global::<Palette>().clone();
         let border = palette.color(Color::Border);
         let focus = palette.color(Color::Focus);
         let bare = self.bare;
+        let peek = self.secret && !self.read_only;
+        // A shown secret hides again once its field loses focus, which redraws.
+        if peek && !self.masked && !self.focus_handle.is_focused(window) {
+            self.masked = true;
+            self.last_layout = None;
+        }
         div()
             .flex()
             .id("input")
@@ -819,6 +920,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_key_up(cx.listener(Self::on_key_up))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -842,9 +945,19 @@ impl Render for TextInput {
                     .child(
                         div()
                             .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
                             .px(px(10.))
                             .py(px(6.))
-                            .child(TextElement { input: cx.entity() }),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(TextElement { input: cx.entity() }),
+                            )
+                            .when(peek, |row| row.child(self.peek_toggle(&palette, cx))),
                     )
             })
     }
@@ -961,5 +1074,70 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[gpui_kit::test]
+    fn peek_toggles_editable_secrets_only(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            cx.set_global(Palette::fallback(true));
+        });
+        let (input, cx) = cx.add_window_view(|_, cx| TextInput::new("Password", true, cx));
+        let shown = |cx: &mut gpui_kit::VisualTestContext| {
+            input.read_with(cx, |input, _| input.display_text())
+        };
+        input.update(cx, |input, cx| input.set_value("hunter2".into(), cx));
+        input.update(cx, |input, _| input.selected_range = 1..3);
+        cx.update(|window, cx| window.click("peek", cx));
+        assert_eq!(shown(cx), "hunter2");
+        assert!(cx.update(|window, cx| input.focus_handle(cx).is_focused(window)));
+        assert_eq!(
+            input.read_with(cx, |input, _| input.selected_range.clone()),
+            1..3
+        );
+        cx.update(|window, cx| window.press("secondary-shift-h", cx));
+        assert_eq!(shown(cx), "•••••••");
+        // Holding the chord toggles once, not once per repeat, including X11
+        // repeats that arrive as fresh presses.
+        let chord = gpui_kit::Keystroke::parse("secondary-shift-h").unwrap();
+        for is_held in [false, true, false] {
+            cx.simulate_event(KeyDownEvent {
+                keystroke: chord.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+        }
+        assert_eq!(shown(cx), "hunter2");
+        // Any release ends the hold; with Dvorak-QWERTY ⌘ it may not report "h".
+        cx.simulate_event(KeyUpEvent {
+            keystroke: gpui_kit::Keystroke::parse("d").unwrap(),
+        });
+        cx.update(|window, cx| window.press("secondary-shift-h", cx));
+        assert_eq!(shown(cx), "•••••••");
+        // A hold that began in another field never reveals this one.
+        let press = |is_held| KeyDownEvent {
+            keystroke: chord.clone(),
+            is_held,
+            prefer_character_input: false,
+        };
+        let title = cx.new(|cx| TextInput::new("Title", false, cx));
+        cx.update(|window, cx| {
+            title.update(cx, |title, cx| title.on_key_down(&press(false), window, cx))
+        });
+        cx.simulate_event(press(false));
+        assert_eq!(shown(cx), "•••••••");
+        cx.simulate_event(KeyUpEvent {
+            keystroke: chord.clone(),
+        });
+        // A new value hides a shown secret again.
+        cx.update(|window, cx| window.press("secondary-shift-h", cx));
+        input.update(cx, |input, cx| input.set_value("hunter3".into(), cx));
+        assert_eq!(shown(cx), "•••••••");
+        // Details owns its read-only secrets and their timed reveal.
+        input.update(cx, |input, _| input.read_only());
+        cx.update(|window, cx| window.press("secondary-shift-h", cx));
+        assert_eq!(shown(cx), "•••••••");
     }
 }

@@ -483,6 +483,15 @@ impl Latch {
                 true
             }
         });
+        // A shown secret never stays on screen once Latch leaves the front.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                for field in &this.fields {
+                    field.update(cx, |field, cx| field.hide(cx));
+                }
+            }
+        })
+        .detach();
         #[cfg(target_os = "windows")]
         cx.observe_window_visibility(window, |_, _, window, cx| {
             crate::integration::hide_if_minimized(window, cx);
@@ -2470,6 +2479,42 @@ mod tests {
                 view.read(cx).page
             );
         });
+    }
+
+    #[gpui_kit::test]
+    fn leaving_the_window_hides_a_shown_secret(cx: &mut TestAppContext) {
+        use gpui_kit::AppContext as _;
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::input::init(cx);
+            super::init(cx);
+        });
+        let mut view = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let latch = cx.new(|cx| {
+                Latch::new(
+                    VaultStorage {
+                        path: directory.path().join("vault.enc"),
+                    },
+                    window,
+                    cx,
+                )
+            });
+            view = Some(latch.clone());
+            gpui_kit::base::Root::new(latch, window, cx)
+        });
+        let view = view.unwrap();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.simulate_input("master password");
+        cx.simulate_keystrokes("secondary-shift-h");
+        let shown = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).fields[0].read(cx).display_text())
+        };
+        assert_eq!(shown(cx), "master password");
+        cx.deactivate_window();
+        assert_eq!(shown(cx), "•".repeat(15));
     }
 
     #[gpui_kit::test]
