@@ -45,6 +45,8 @@ impl VaultCoordinator {
         }
 
         let vault = self.storage.read()?;
+        // Before key derivation: a newer Vault is not a failed attempt.
+        vault.check_version()?;
         let key = zeroize::Zeroizing::new(
             Authenticator::derive_key(credential, &vault.kdf, &vault.salt)
                 .map_err(|error| self.record_failed_access(error.to_string()))?,
@@ -195,6 +197,46 @@ mod tests {
             .unwrap();
 
         assert!(scheduled.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn access_refuses_newer_vaults_without_a_lockout_and_opens_known_versions() {
+        let (_directory, storage) = password_vault("correct");
+        let path = storage.path.clone();
+        let set_version = |version: &str| {
+            let reader = VaultStorage { path: path.clone() };
+            let mut vault = reader.read().unwrap();
+            vault.version = version.into();
+            reader.write(&vault).unwrap();
+        };
+        assert_eq!(storage.read().unwrap().version, "3");
+        let mut coordinator = VaultCoordinator::new(storage, Workspace::new(), Box::new(|_| {}));
+
+        set_version("4");
+        for _ in 0..2 {
+            assert_eq!(
+                coordinator
+                    .access(AuthCredential::Password("correct".to_string()))
+                    .unwrap_err(),
+                "This vault needs a newer version of Latch. Update Latch to open it."
+            );
+        }
+
+        for version in ["1", "2", "3"] {
+            set_version(version);
+            coordinator
+                .access(AuthCredential::Password("correct".to_string()))
+                .unwrap();
+            coordinator
+                .with_vault(|storage, workspace| {
+                    workspace.persist(storage)?;
+                    workspace.lock();
+                    Ok(())
+                })
+                .unwrap();
+            let reader = VaultStorage { path: path.clone() };
+            assert_eq!(reader.read().unwrap().version, "3", "saved from {version}");
+        }
     }
 
     #[test]

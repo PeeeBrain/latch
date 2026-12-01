@@ -51,6 +51,7 @@ mod tests {
             icon_url: None,
             totp_secret,
             alias_provider_id: None,
+            fields: Vec::new(),
         }
     }
 

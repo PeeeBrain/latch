@@ -1,4 +1,6 @@
 use super::{storage::VaultStorage, workspace::Workspace, Entry};
+use std::collections::HashSet;
+use zeroize::Zeroizing;
 
 pub fn add(
     workspace: &mut Workspace,
@@ -74,17 +76,44 @@ pub fn delete(workspace: &mut Workspace, storage: &VaultStorage, id: &str) -> Re
     Ok(())
 }
 
+/// Checks a Credential before it is saved, and normalizes what it may: a
+/// blank username or password becomes empty, labels and the website trimmed.
 fn validate(entry: &mut Entry) -> Result<(), String> {
+    if entry.title.trim().is_empty() || entry.title.len() > 256 {
+        return Err("Title is required and must be at most 256 bytes".into());
+    }
     for (name, value, limit) in [
-        ("Title", entry.title.as_str(), 256),
-        ("Username", entry.username.as_str(), 256),
-        ("Password", entry.password.as_str(), 1024),
+        ("Username", &mut entry.username, 256),
+        ("Password", &mut entry.password, 1024),
     ] {
-        if value.trim().is_empty() || value.len() > limit {
+        if value.trim().is_empty() {
+            value.clear();
+        }
+        if value.len() > limit {
+            return Err(format!("{name} must be at most {limit} bytes"));
+        }
+    }
+    if entry.password.is_empty() && entry.fields.is_empty() {
+        return Err("Add a password or a custom field".into());
+    }
+    let mut labels = HashSet::with_capacity(entry.fields.len());
+    for field in &mut entry.fields {
+        let label = field.label.trim();
+        if label.is_empty() || label.len() > 64 {
+            return Err("Field labels are required and must be at most 64 bytes".into());
+        }
+        if !labels.insert(label.to_lowercase()) {
+            return Err(format!("Two fields are labeled \"{label}\""));
+        }
+        if field.value.trim().is_empty() || field.value.len() > 4096 {
             return Err(format!(
-                "{name} is required and must be at most {limit} bytes"
+                "{label} is required and must be at most 4096 bytes"
             ));
         }
+        if field.value.contains(['\n', '\r']) {
+            return Err(format!("{label} must be a single line"));
+        }
+        field.label = label.to_owned();
     }
     if entry.id.is_empty() || entry.id.len() > 256 {
         return Err("Invalid credential ID".into());
@@ -138,6 +167,25 @@ pub fn get_field(workspace: &mut Workspace, id: &str, field: &str) -> Result<Str
     }
 }
 
+/// Reads one Custom Field's value, for copying through ClipboardGuard.
+pub fn get_custom_field(
+    workspace: &mut Workspace,
+    id: &str,
+    label: &str,
+) -> Result<Zeroizing<String>, String> {
+    workspace.check_and_refresh()?;
+    workspace
+        .credentials
+        .iter()
+        .find(|entry| entry.id == id)
+        .ok_or("Credential not found")?
+        .fields
+        .iter()
+        .find(|field| field.label == label)
+        .map(|field| Zeroizing::new(field.value.clone()))
+        .ok_or_else(|| "Field not found".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,6 +204,7 @@ mod tests {
             icon_url: None,
             totp_secret: None,
             alias_provider_id: None,
+            fields: Vec::new(),
         });
         workspace.start([7u8; 32]);
         workspace
@@ -190,6 +239,7 @@ mod tests {
             icon_url: None,
             totp_secret: totp_secret.map(str::to_string),
             alias_provider_id: None,
+            fields: Vec::new(),
         }
     }
 
@@ -303,6 +353,84 @@ mod tests {
         update(&mut workspace, &storage, replacement(Some(""))).unwrap();
 
         assert_eq!(workspace.credentials[0].totp_secret, None);
+    }
+
+    fn field(label: &str, value: &str) -> crate::vault::CustomField {
+        crate::vault::CustomField {
+            label: label.into(),
+            value: value.into(),
+        }
+    }
+
+    #[test]
+    fn a_credential_needs_a_password_or_a_custom_field() {
+        let (storage, _dir) = test_storage();
+        let mut workspace = unlocked_workspace();
+        let mut neither = replacement(None);
+        neither.id = "token".into();
+        neither.username = " ".into();
+        neither.password = "  ".into();
+        assert_eq!(
+            add(&mut workspace, &storage, neither.clone()).unwrap_err(),
+            "Add a password or a custom field"
+        );
+
+        let mut token = neither;
+        token.fields.push(field("  Access token ", "expo_abc"));
+        add(&mut workspace, &storage, token).unwrap();
+        workspace.lock();
+        super::super::access::access(&storage, &mut workspace, &[7; 32]).unwrap();
+        let saved = get_full(&mut workspace, "token").unwrap();
+        assert_eq!((saved.username.as_str(), saved.password.as_str()), ("", ""));
+        assert_eq!(saved.fields[0].label, "Access token");
+        assert_eq!(
+            get_custom_field(&mut workspace, "token", "Access token")
+                .unwrap()
+                .as_str(),
+            "expo_abc"
+        );
+        assert!(get_custom_field(&mut workspace, "token", "Missing").is_err());
+    }
+
+    #[test]
+    fn invalid_custom_fields_are_rejected() {
+        let long_label = "l".repeat(65);
+        let long_value = "v".repeat(4097);
+        for fields in [
+            vec![field(" ", "value")],
+            vec![field(&long_label, "value")],
+            vec![field("Token", "")],
+            vec![field("Token", "   ")],
+            vec![field("Token", &long_value)],
+            vec![field("Token", "line one\nline two")],
+            vec![field("Token", "line one\rline two")],
+            vec![field("Token", "a"), field(" token ", "b")],
+        ] {
+            let (storage, _dir) = test_storage();
+            let mut workspace = unlocked_workspace();
+            let mut credential = replacement(None);
+            credential.fields = fields;
+            assert!(update(&mut workspace, &storage, credential).is_err());
+            assert!(workspace.credentials[0].fields.is_empty());
+        }
+    }
+
+    #[test]
+    fn update_replaces_the_stored_custom_fields() {
+        let (storage, _dir) = test_storage();
+        let mut workspace = unlocked_workspace();
+        workspace.credentials[0].fields = vec![field("Old", "1"), field("Kept", "2")];
+
+        let mut credential = replacement(None);
+        credential.fields = vec![field("Kept", "2"), field("New", "3")];
+        update(&mut workspace, &storage, credential).unwrap();
+
+        let labels: Vec<_> = workspace.credentials[0]
+            .fields
+            .iter()
+            .map(|field| field.label.as_str())
+            .collect();
+        assert_eq!(labels, ["Kept", "New"]);
     }
 
     #[test]
