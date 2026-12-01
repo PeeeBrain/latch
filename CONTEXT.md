@@ -13,8 +13,12 @@ The in-memory decrypted state — a list of Credentials and the Session key. Exi
 _Avoid_: vault (distinct from Vault), state, cache
 
 **Credential**:
-A single stored login: id, title, username, password, url, and icon_url.
-_Avoid_: entry, record, item
+A titled set of secrets for one service. Username and password are its well-known slots, both optional; a Credential needs a title and at least one secret (a password or a Custom Field). It may also carry a url, an icon, a TOTP secret, and an email alias provider.
+_Avoid_: entry, record, item, login (a Credential need not be a login)
+
+**Custom Field**:
+A labeled, always-concealed, single-line secret attached to a Credential, such as an access token. Labels are unique within a Credential. Copied through ClipboardGuard like a password; never searched and never checked by VaultHealth.
+_Avoid_: extra, attribute, note, secret (too broad)
 
 **AuthMethod**:
 How a Vault was provisioned and must be accessed: **Password** (master password + PBKDF2) or **Biometric** (device key in the OS keychain: Windows Hello, macOS Keychain, or the Linux login keyring behind a polkit prompt).
@@ -61,10 +65,11 @@ _Avoid_: mode, view, screen
 - A **Vault** is **Provisioned** once, then **Accessed** repeatedly.
 - An **Access** produces a **Workspace** bound to a **Session**.
 - A **Workspace** contains zero or more **Credentials**.
+- A **Credential** has zero or more **Custom Fields**, kept in the order they were added.
 - **Rotate** changes a **Vault**'s encryption without affecting the **Workspace**.
 - Failed **Access** attempts trigger a **Lockout**.
-- **VaultHealth** audits all **Credentials** in the **Workspace**.
-- **ClipboardGuard** protects a single **Credential** password after copying.
+- **VaultHealth** audits the passwords of all **Credentials** in the **Workspace**; Credentials without a password and all **Custom Fields** are skipped.
+- **ClipboardGuard** protects a single copied secret (a password, TOTP code, or **Custom Field**).
 - The **Command Palette** navigates between **Pages** to expose different operations.
 
 ## Example dialogue
