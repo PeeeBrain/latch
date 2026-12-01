@@ -1,0 +1,42 @@
+name: Linux build dependencies
+description: Installs the native build packages, reusing apt's lists and downloads from cache.
+inputs:
+  save:
+    description: Write the cache on a miss (main CI only).
+    default: 'false'
+  refresh:
+    description: Fetch fresh package lists, for builds that bundle these libraries.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    # The Ubuntu mirror has taken 8 minutes to serve these. The key covers the runner
+    # image's installed packages and the week, so cached lists are at most a week stale.
+    - id: key
+      shell: bash
+      run: echo "key=apt-$(date +%G-%V)-$(dpkg-query -W | sha256sum | cut -c1-16)-$(echo "$LINUX_PACKAGES" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+    - id: restore
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/apt
+        key: ${{ steps.key.outputs.key }}
+    - shell: bash
+      env:
+        REFRESH: ${{ inputs.refresh }}
+      run: |
+        set -euo pipefail
+        mkdir -p ~/apt/archives/partial ~/apt/lists/partial
+        apt=(sudo apt-get -o Dir::Cache::Archives="$HOME/apt/archives" -o Dir::State::Lists="$HOME/apt/lists")
+        if [ "$REFRESH" = true ]; then
+          # Bundled into the AppImage, so a failed refresh must not fall back to cached lists.
+          "${apt[@]}" update --error-on=any
+        elif ! compgen -G "$HOME/apt/lists/*_Packages" > /dev/null; then
+          "${apt[@]}" update
+        fi
+        "${apt[@]}" install -y $LINUX_PACKAGES
+        sudo chown -R "$USER" ~/apt
+    - if: inputs.save == 'true' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/apt
+        key: ${{ steps.key.outputs.key }}
