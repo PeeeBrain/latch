@@ -97,9 +97,89 @@ struct Draft {
     /// `(provider, username)` when an alias provider produced the username.
     /// It is saved only while the username still matches.
     alias: Option<(String, Zeroizing<String>)>,
-    /// Custom Fields of the Credential being replaced. The Edit page cannot
-    /// change them yet, so they are saved back unchanged.
-    fields: Vec<vault::CustomField>,
+}
+/// Index in `fields` of the Edit page's first Custom Field. Each Custom Field
+/// is a label input followed by its masked value input.
+const FIRST_CUSTOM_FIELD: usize = 5;
+/// A value copied from the selected Credential through ClipboardGuard.
+#[derive(Clone, Debug, PartialEq)]
+enum Copyable {
+    Username,
+    Password,
+    Totp,
+    /// A Custom Field, by label.
+    Field(String),
+}
+impl Copyable {
+    /// What Enter copies: the password, or the first Custom Field when there
+    /// is no password.
+    fn primary<'a>(has_password: bool, mut labels: impl Iterator<Item = &'a str>) -> Option<Self> {
+        if has_password {
+            Some(Self::Password)
+        } else {
+            labels.next().map(|label| Self::Field(label.to_owned()))
+        }
+    }
+    /// What it copies, such as "password" or “EAS token”. A Custom Field label
+    /// is quoted, so it never reads like a built-in copy or another field.
+    fn name(&self) -> String {
+        match self {
+            Self::Username => "username".into(),
+            Self::Password => "password".into(),
+            Self::Totp => "one-time code".into(),
+            Self::Field(label) => format!("“{label}”"),
+        }
+    }
+    /// The action's name, such as "Copy password" or "Copy “EAS token”".
+    fn action(&self) -> SharedString {
+        format!("Copy {}", self.name()).into()
+    }
+}
+/// A row of the Actions panel.
+#[derive(Clone)]
+enum PaletteItem {
+    Command(&'static Command),
+    /// Copies one Custom Field of the selected Credential.
+    Copy(Copyable),
+}
+impl PaletteItem {
+    /// How well a lowercase filter finds this row, best first: its exact name,
+    /// a Custom Field's exact name without display quotes, then any part of
+    /// either, so "copy write" finds Copy “Write token”. `None` is no match.
+    fn rank(&self, filter: &str) -> Option<u8> {
+        let shown = self.label().to_lowercase();
+        let raw = match self {
+            Self::Copy(Copyable::Field(label)) => Some(format!("copy {}", label.to_lowercase())),
+            _ => None,
+        };
+        if shown == filter {
+            Some(0)
+        } else if raw.as_deref() == Some(filter) {
+            Some(1)
+        } else if shown.contains(filter) || raw.is_some_and(|raw| raw.contains(filter)) {
+            Some(2)
+        } else {
+            None
+        }
+    }
+    fn label(&self) -> SharedString {
+        match self {
+            Self::Command(command) => command.label.into(),
+            Self::Copy(copyable) => copyable.action(),
+        }
+    }
+    fn icon(&self) -> ui::Icon {
+        match self {
+            Self::Command(command) => command.icon,
+            Self::Copy(_) => ui::Icon::Asterisk,
+        }
+    }
+    fn shortcut(&self) -> Option<ShortcutAction> {
+        match self {
+            Self::Command(command) => command.shortcut,
+            Self::Copy(_) => None,
+        }
+    }
 }
 enum Reply {
     Browse(Vec<EntryPreview>),
@@ -261,7 +341,9 @@ pub struct Latch {
     scroll: ScrollHandle,
     draft: Draft,
     detail: Option<Entry>,
-    reveal_until: Option<SystemTime>,
+    /// The Details secret shown in clear text, by `fields` index, and when it
+    /// masks again.
+    reveal_until: Option<(usize, SystemTime)>,
     notice: String,
     operation: Operation,
     blocked: bool,
@@ -468,7 +550,10 @@ impl Latch {
         self.focus_first(window, cx);
     }
     fn focus_first(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(field) = self.fields.first() {
+        // Details inputs are read-only and an empty password is not drawn.
+        if let Some(field) = self.fields.first()
+            && self.page != Page::Details
+        {
             window.focus(&field.read(cx).focus_handle(cx), cx);
         } else {
             window.focus(&self.focus, cx);
@@ -488,6 +573,7 @@ impl Latch {
     /// Forgets the viewed Credential, the draft, and its fields.
     fn close_credential(&mut self) {
         self.fields.clear();
+        self.reveal_until = None;
         self.detail = None;
         self.draft = Draft::default();
     }
@@ -543,9 +629,14 @@ impl Latch {
                         this.load_favicons(cx);
                     }
                     Ok(Reply::Detail(entry)) => {
+                        // The password, then each Custom Field value, masked.
                         this.fields.clear();
-                        this.fields.push(cx.new(|cx| TextInput::new("Password", true, cx).bare()));
-                        this.fields[0].update(cx, |field, cx| { field.set_value(entry.password.clone(), cx); field.read_only(); });
+                        // Each input is named for screen readers; empty ones are never drawn.
+                        for (name, value) in std::iter::once(("Password", &entry.password)).chain(entry.fields.iter().map(|field| (field.label.as_str(), &field.value))) {
+                            let field = cx.new(|cx| TextInput::new(name, true, cx).bare());
+                            field.update(cx, |field, cx| { field.set_value(value.clone(), cx); field.read_only(); });
+                            this.fields.push(field);
+                        }
                         this.reveal_until = None;
                         this.detail = Some(entry);
                         this.page = Page::Details;
@@ -784,13 +875,9 @@ impl Latch {
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .reveal_until
-            .is_some_and(|deadline| SystemTime::now() >= deadline)
+            .is_some_and(|(_, deadline)| SystemTime::now() >= deadline)
         {
-            self.reveal_until = None;
-            if let Some(field) = self.fields.first() {
-                field.update(cx, |field, cx| field.set_masked(true, cx));
-            }
-            cx.notify();
+            self.show_secret(None, cx);
         }
         // ponytail: poll one small managed file each second; use an OS watcher if
         // appearance editing ever needs sub-second updates. Parent replacement is detected.
@@ -837,6 +924,17 @@ impl Latch {
             cx.notify();
         }
     }
+    /// Shows the Details secret at `index` for 10 seconds, or masks them all.
+    /// Only one secret is ever shown in clear text.
+    fn show_secret(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        self.reveal_until = index.map(|index| (index, SystemTime::now() + Duration::from_secs(10)));
+        for (position, field) in self.fields.iter().enumerate() {
+            field.update(cx, |field, cx| {
+                field.set_masked(index != Some(position), cx)
+            });
+        }
+        cx.notify();
+    }
     fn clear_clipboard(&mut self, cx: &mut App) {
         if let Some((text, marker, _)) = self.clipboard.take()
             && cx.read_from_clipboard().is_some_and(|item| {
@@ -858,7 +956,6 @@ impl Latch {
         }
     }
     fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reveal_until = None;
         let was_setup = self.page == Page::Setup;
         self.epoch.fetch_add(1, Ordering::SeqCst);
         if self.operation != Operation::Installing {
@@ -930,15 +1027,18 @@ impl Latch {
         self.auth_fields(window, cx);
         cx.notify();
     }
-    fn selected_id(&self) -> Option<String> {
+    /// The Credential open in Details, else the visible Browse selection.
+    fn selected_id(&self, cx: &App) -> Option<String> {
         self.detail
             .as_ref()
             .map(|entry| entry.id.clone())
-            .or_else(|| {
-                self.previews
-                    .get(self.selected)
-                    .map(|entry| entry.id.clone())
-            })
+            .or_else(|| self.selected_preview(cx).map(|entry| entry.id.clone()))
+    }
+    /// The highlighted Browse Credential, unless a `>` query hides it.
+    fn selected_preview(&self, cx: &App) -> Option<&EntryPreview> {
+        self.previews
+            .get(self.selected)
+            .filter(|_| self.selected < self.shown_previews(cx))
     }
     /// Credential rows visible in the root list; a `>` query lists commands only.
     fn shown_previews(&self, cx: &App) -> usize {
@@ -1048,7 +1148,10 @@ impl Latch {
         }
         cx.notify();
     }
+    /// Actions floats over Browse and acts on its highlighted Credential, so a
+    /// Credential open in Details closes first, as Escape would.
     fn open_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_credential();
         let filter = self
             .query
             .read(cx)
@@ -1059,6 +1162,8 @@ impl Latch {
             .to_owned();
         self.action_query
             .update(cx, |query, cx| query.set_value(filter, cx));
+        // The first row is Enter's target, so it starts in view.
+        self.palette_scroll.set_offset(point(px(0.), px(0.)));
         self.page = Page::Actions;
         // The palette owns the keyboard while it is open: typing filters it,
         // and Tab cycles only its own stops.
@@ -1069,13 +1174,10 @@ impl Latch {
     /// Moves focus between the palette's own stops, wrapping within the
     /// palette so obscured controls behind the scrim are unreachable.
     fn cycle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>, step: isize) {
-        let filter = self.action_query.read(cx).value().trim().to_lowercase();
         let stops: Vec<FocusHandle> = std::iter::once(self.action_query.read(cx).focus_handle(cx))
             .chain(
-                COMMANDS
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, command)| command.label.to_lowercase().contains(&filter))
+                self.palette_items(cx)
+                    .into_iter()
                     .map(|(index, _)| self.stop_handle(("palette", index).into(), cx)),
             )
             .collect();
@@ -1084,6 +1186,10 @@ impl Latch {
             Some(current) => (current as isize + step).rem_euclid(len) as usize,
             None => 0,
         };
+        if index == 0 {
+            // Back on the filter, Enter runs the first row, so show it.
+            self.palette_scroll.set_offset(point(px(0.), px(0.)));
+        }
         window.focus(&stops[index], cx);
         cx.notify();
     }
@@ -1098,7 +1204,7 @@ impl Latch {
         match id {
             "generator" => self.open_generator(window, cx),
             "details" => {
-                if let Some(id) = self.selected_id() {
+                if let Some(id) = self.selected_id(cx) {
                     self.work(cx, move |vault| {
                         vault.with_vault(|_, workspace| {
                             vault::entries::get_full(workspace, &id).map(Reply::Detail)
@@ -1108,35 +1214,106 @@ impl Latch {
             }
             "new" => self.add(window, cx),
             "edit" => self.edit(window, cx),
-            "username" => self.copy_field("username", cx),
-            "totp" => self.copy_field("totp", cx),
+            "username" => self.copy_selected(Copyable::Username, cx),
+            "totp" => self.copy_selected(Copyable::Totp, cx),
             "health" => self.health(cx),
             "settings" => self.settings(window, cx),
             "lock" => self.lock(window, cx),
             _ => {}
         }
     }
-    fn copy_field(&mut self, field: &'static str, cx: &mut Context<Self>) {
-        let Some(id) = self.selected_id() else {
+    /// Copies from the selected Credential through ClipboardGuard. An empty
+    /// username or password is refused rather than clearing the clipboard.
+    fn copy_selected(&mut self, copyable: Copyable, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_id(cx) else {
             return;
         };
         self.work(cx, move |vault| {
             vault.with_vault(|_, workspace| {
-                let entry = vault::entries::get_full(workspace, &id)?;
-                let text = match field {
-                    "username" => entry.username.clone(),
-                    "totp" => vault::totp::generate_token(
-                        entry.totp_secret.as_deref().ok_or("No TOTP configured")?,
+                let text = match copyable {
+                    Copyable::Field(label) => {
+                        vault::entries::get_custom_field(workspace, &id, &label)?
+                    }
+                    Copyable::Username => {
+                        Zeroizing::new(vault::entries::get_full(workspace, &id)?.username.clone())
+                    }
+                    Copyable::Password => {
+                        Zeroizing::new(vault::entries::get_full(workspace, &id)?.password.clone())
+                    }
+                    Copyable::Totp => Zeroizing::new(vault::totp::generate_token(
+                        vault::entries::get_full(workspace, &id)?
+                            .totp_secret
+                            .as_deref()
+                            .ok_or("No TOTP configured")?,
                         SystemTime::now()
                             .duration_since(UNIX_EPOCH)
                             .map_err(|_| "Invalid system clock")?
                             .as_secs(),
-                    )?,
-                    _ => entry.password.clone(),
+                    )?),
                 };
-                Ok(Reply::Copied(Zeroizing::new(text)))
+                if text.is_empty() {
+                    return Err("Nothing to copy".into());
+                }
+                Ok(Reply::Copied(text))
             })
         });
+    }
+    /// What Enter copies on Browse and Details, so the footer can name it.
+    fn primary_copy(&self, cx: &App) -> Option<Copyable> {
+        match self.page {
+            Page::Details => self.detail.as_ref().and_then(|entry| {
+                Copyable::primary(
+                    !entry.password.is_empty(),
+                    entry.fields.iter().map(|field| field.label.as_str()),
+                )
+            }),
+            Page::Browse => self.selected_preview(cx).and_then(|entry| {
+                Copyable::primary(
+                    entry.has_password,
+                    entry.field_labels.iter().map(String::as_str),
+                )
+            }),
+            _ => None,
+        }
+    }
+    /// The Actions panel's rows matching its filter, each with its position in
+    /// the unfiltered list as a stable element id. Copying each Custom Field of
+    /// the selected Credential follows the built-in copy commands.
+    fn palette_items(&self, cx: &App) -> Vec<(usize, PaletteItem)> {
+        let filter = self.action_query.read(cx).value().trim().to_lowercase();
+        let labels = self
+            .selected_preview(cx)
+            .map(|entry| entry.field_labels.clone())
+            .unwrap_or_default();
+        let split = COMMANDS
+            .iter()
+            .position(|command| command.id == "totp")
+            .map_or(COMMANDS.len(), |index| index + 1);
+        let (copies, rest) = COMMANDS.split_at(split);
+        let mut items = copies
+            .iter()
+            .map(PaletteItem::Command)
+            .chain(
+                labels
+                    .into_iter()
+                    .map(|label| PaletteItem::Copy(Copyable::Field(label))),
+            )
+            .chain(rest.iter().map(PaletteItem::Command))
+            .enumerate()
+            .filter_map(|(index, item)| Some((item.rank(&filter)?, index, item)))
+            .collect::<Vec<_>>();
+        // An exact name leads, so Enter runs the row the query spells out.
+        items.sort_by_key(|(rank, ..)| *rank);
+        items
+            .into_iter()
+            .map(|(_, index, item)| (index, item))
+            .collect()
+    }
+    fn run_palette_item(&mut self, item: PaletteItem, window: &mut Window, cx: &mut Context<Self>) {
+        match item {
+            PaletteItem::Command(command) => self.run_command(command.id, window, cx),
+            PaletteItem::Copy(copyable) => self.copy_selected(copyable, cx),
+        }
     }
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.page, Page::Locked | Page::Setup) || self.busy() {
@@ -1155,7 +1332,7 @@ impl Latch {
         self.notice.clear();
         for (label, secret) in [
             ("Title", false),
-            ("Username", false),
+            ("Username (optional)", false),
             ("Password", true),
             ("Website URL (optional)", false),
             ("TOTP secret or otpauth URI (optional)", true),
@@ -1169,7 +1346,6 @@ impl Latch {
                     .alias_provider_id
                     .clone()
                     .map(|provider| (provider, Zeroizing::new(entry.username.clone()))),
-                fields: entry.fields.clone(),
             };
             for (field, value) in self.fields.iter().zip([
                 entry.title.clone(),
@@ -1180,8 +1356,42 @@ impl Latch {
             ]) {
                 field.update(cx, |field, cx| field.set_value(value, cx));
             }
+            for field in &entry.fields {
+                self.push_custom_field(cx);
+                let inputs = &self.fields[self.fields.len() - 2..];
+                for (input, value) in inputs.iter().zip([&field.label, &field.value]) {
+                    input.update(cx, |input, cx| input.set_value(value.clone(), cx));
+                }
+            }
         }
         self.focus_first(window, cx);
+        cx.notify();
+    }
+    /// Appends an empty Custom Field to the Edit form.
+    fn push_custom_field(&mut self, cx: &mut Context<Self>) {
+        self.field("Label", false, cx);
+        self.field("Value", true, cx);
+    }
+    /// Adds a Custom Field below the others and focuses its label.
+    fn add_custom_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.push_custom_field(cx);
+        let label = &self.fields[self.fields.len() - 2];
+        window.focus(&label.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+    /// Removes the Edit form's `index`th Custom Field. Focus moves to the next
+    /// one, or to "Add field" when it was the last.
+    fn remove_custom_field(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let start = FIRST_CUSTOM_FIELD + 2 * index;
+        if start + 2 > self.fields.len() {
+            return;
+        }
+        self.fields.drain(start..start + 2);
+        let focus = match self.fields.get(start) {
+            Some(label) => label.read(cx).focus_handle(cx),
+            None => self.stop_handle("add-field".into(), cx),
+        };
+        window.focus(&focus, cx);
         cx.notify();
     }
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1195,7 +1405,7 @@ impl Latch {
             self.form(Some(entry), window, cx);
             return;
         }
-        if let Some(id) = self.selected_id() {
+        if let Some(id) = self.selected_id(cx) {
             let vault = self.vault.clone();
             if let Ok(mut vault) = vault.try_lock() {
                 match vault.with_vault(|_, workspace| vault::entries::get_full(workspace, &id)) {
@@ -1312,7 +1522,23 @@ impl Latch {
                     url: Some(self.value(3, cx).to_string()).filter(|value| !value.is_empty()),
                     icon_url: None,
                     totp_secret: Some(self.value(4, cx).to_string()),
-                    fields: self.draft.fields.clone(),
+                    // An added Custom Field left blank is dropped, not refused.
+                    fields: self
+                        .fields
+                        .get(FIRST_CUSTOM_FIELD..)
+                        .unwrap_or_default()
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|[label, value]| (label.read(cx).value(), value.read(cx).value()))
+                        .filter(|(label, value)| {
+                            !label.trim().is_empty() || !value.trim().is_empty()
+                        })
+                        .map(|(label, value)| vault::CustomField {
+                            label: label.to_owned(),
+                            value: value.to_owned(),
+                        })
+                        .collect(),
                 };
                 self.work(cx, move |vault| {
                     vault.with_vault(|storage, workspace| {
@@ -1332,13 +1558,15 @@ impl Latch {
             Page::Browse => {
                 let shown = self.shown_previews(cx);
                 if self.selected < shown {
-                    self.copy_field("password", cx);
+                    if let Some(copyable) = self.primary_copy(cx) {
+                        self.copy_selected(copyable, cx);
+                    }
                 } else if let Some(command) = self.root_commands(cx).get(self.selected - shown) {
                     self.run_command(command.id, window, cx);
                 }
             }
             Page::Delete => {
-                if let Some(id) = self.selected_id() {
+                if let Some(id) = self.selected_id(cx) {
                     self.work(cx, move |vault| {
                         vault.with_vault(|storage, workspace| {
                             vault::entries::delete(workspace, storage, &id)?;
@@ -1347,14 +1575,14 @@ impl Latch {
                     });
                 }
             }
-            Page::Details => self.copy_field("password", cx),
+            Page::Details => {
+                if let Some(copyable) = self.primary_copy(cx) {
+                    self.copy_selected(copyable, cx);
+                }
+            }
             Page::Actions => {
-                let filter = self.action_query.read(cx).value().trim().to_lowercase();
-                if let Some(command) = COMMANDS
-                    .iter()
-                    .find(|command| command.label.to_lowercase().contains(&filter))
-                {
-                    self.run_command(command.id, window, cx);
+                if let Some((_, item)) = self.palette_items(cx).into_iter().next() {
+                    self.run_palette_item(item, window, cx);
                 }
             }
             Page::Generator => self.use_generated(window, cx),
@@ -1476,6 +1704,7 @@ impl Latch {
             return;
         }
         if !matches!(self.page, Page::Locked | Page::Setup) {
+            self.close_credential();
             self.page = Page::Settings;
             window.focus(&self.focus, cx);
             cx.notify();
@@ -1973,6 +2202,7 @@ mod tests {
                         url: Some("https://example.com/login".into()),
                         icon_url: Some("https://icons.duckduckgo.com/ip3/example.com.ico".into()),
                         has_totp: false,
+                        has_password: true,
                         field_labels: Vec::new(),
                     });
                 }
@@ -2300,8 +2530,9 @@ mod tests {
             match method {
                 "click" => cx.update(|window, cx| window.click("save-credential", cx)),
                 "button" => {
-                    // From Password, tab past Generate, Website, and Authenticator.
-                    cx.simulate_keystrokes("tab tab tab tab");
+                    // From Password, tab past Generate, Website, Authenticator,
+                    // and Add field.
+                    cx.simulate_keystrokes("tab tab tab tab tab");
                     cx.update(|window, cx| window.press("enter", cx));
                 }
                 "enter" => cx.simulate_keystrokes("enter"),
@@ -2350,8 +2581,8 @@ mod tests {
                 );
                 assert_eq!(view.read(cx).previews.len(), index + 1);
                 window.draw(cx).clear(cx);
-                // The Edit page cannot show Custom Fields yet; saving must keep
-                // them. The first Credential has none, so a blank password fails.
+                // Editing must save Custom Fields back unchanged. The first
+                // Credential has none, so a blank password fails.
                 if index > 0 {
                     view.read(cx)
                         .vault
@@ -2412,8 +2643,9 @@ mod tests {
                     assert_eq!(this.fields[1].read(cx).value(), "person@example.com");
                     window.draw(cx).clear(cx);
                 });
-                // Return from Save to Password to correct the rejected draft.
-                cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
+                // Return from Save to Password, past Add field, to correct the
+                // rejected draft.
+                cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab shift-tab");
             }
             cx.simulate_input("updated credential secret");
             if *method == "button" {
@@ -2539,7 +2771,7 @@ mod tests {
             .update(cx, |this, window, cx| {
                 assert!(this.page == Page::Browse, "{}", this.notice);
                 assert_eq!(this.previews.len(), 1);
-                this.copy_field("password", cx);
+                this.copy_selected(super::Copyable::Password, cx);
                 window.focus(&this.focus, cx);
             })
             .unwrap();

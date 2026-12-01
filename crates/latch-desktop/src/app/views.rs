@@ -330,24 +330,19 @@ impl Latch {
     }
 
     /// Label of the page action that Enter runs, shown in the footer.
-    fn primary_label(&self, cx: &App) -> Option<&'static str> {
-        Some(match self.page {
+    fn primary_label(&self, cx: &App) -> Option<SharedString> {
+        Some(SharedString::new_static(match self.page {
             Page::Setup => "Create vault",
             Page::Locked if self.blocked => return None,
             Page::Locked if self.biometric => "Unlock with device key",
             Page::Locked => "Unlock",
             Page::Rotate => "Change password",
-            Page::Browse => {
-                let shown = self.shown_previews(cx);
-                if self.selected < shown {
-                    "Copy password"
-                } else if self.selected < self.rows(cx) {
-                    "Run command"
-                } else {
-                    return None;
-                }
+            Page::Browse if (self.shown_previews(cx)..self.rows(cx)).contains(&self.selected) => {
+                "Run command"
             }
-            Page::Details => "Copy password",
+            Page::Browse | Page::Details => {
+                return self.primary_copy(cx).map(|copyable| copyable.action());
+            }
             Page::Edit => "Save credential",
 
             Page::Actions => "Run action",
@@ -363,7 +358,7 @@ impl Latch {
             | Page::Delete
             | Page::Discard
             | Page::DeleteProvider => return None,
-        })
+        }))
     }
 
     fn footer(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> gpui_kit::Div {
@@ -471,7 +466,14 @@ impl Latch {
                         .on_click(
                             cx.listener(|this, _, window, cx| this.submit(&Submit, window, cx)),
                         )
-                        .child(label)
+                        .child(
+                            div()
+                                .max_w(px(240.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(label),
+                        )
                         .children(kbd(p, "enter")),
                 )
             };
@@ -641,7 +643,13 @@ impl Latch {
                     ("entry", index),
                     self.credential_tile(p, &entry.title, entry.url.as_deref(), 24.),
                     entry.title.clone(),
-                    Some(entry.username.clone().into()),
+                    // The username, or the Custom Field labels without one.
+                    Some(if entry.username.is_empty() {
+                        entry.field_labels.join(", ").into()
+                    } else {
+                        entry.username.clone().into()
+                    })
+                    .filter(|subtitle: &SharedString| !subtitle.is_empty()),
                     index == self.selected,
                     cx,
                     move |this, window, cx| {
@@ -735,6 +743,63 @@ impl Latch {
             p,
             "Websites default to HTTPS. The authenticator accepts a secret or an otpauth:// URI.",
         )));
+        // Custom Fields: a label and a masked value per line, in added order.
+        let custom = self.fields.get(FIRST_CUSTOM_FIELD..).unwrap_or_default();
+        for (index, [label, value]) in custom.as_chunks::<2>().0.iter().enumerate() {
+            let label_stop = label.read(cx).focus_handle(cx);
+            let value_stop = value.read(cx).focus_handle(cx);
+            self.page_stops
+                .borrow_mut()
+                .extend([label_stop.clone(), value_stop.clone()]);
+            let inputs = div()
+                .flex()
+                .gap(px(8.))
+                .child(div().w(px(140.)).flex_shrink_0().child(label.clone()))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.reveal(value_stop))
+                        .child(value.clone()),
+                );
+            let name = match label.read(cx).value().trim() {
+                "" => format!("field {}", index + 1),
+                name => name.to_owned(),
+            };
+            let remove = self
+                .button(
+                    SharedString::from(format!("remove-field-{index}")),
+                    Some(Icon::Trash),
+                    "Remove",
+                    ButtonKind::Ghost,
+                    move |this, window, cx| this.remove_custom_field(index, window, cx),
+                    cx,
+                )
+                .accessibility_label(format!("Remove {name}"));
+            form = form.child(self.form_row(
+                p,
+                if index == 0 { "Fields" } else { "" },
+                inputs,
+                Some(label_stop),
+                Some(remove.into_any_element()),
+            ));
+        }
+        let add = self.button(
+            "add-field",
+            Some(Icon::Plus),
+            "Add field",
+            ButtonKind::Ghost,
+            |this, window, cx| this.add_custom_field(window, cx),
+            cx,
+        );
+        form = form.child(self.form_row(
+            p,
+            if custom.is_empty() { "Fields" } else { "" },
+            div().flex().child(add),
+            None,
+            None,
+        ));
         // Edit owns its notice so long validation messages wrap instead of
         // truncating in the footer beside Save.
         if !self.notice.is_empty() {
@@ -783,11 +848,13 @@ impl Latch {
                                 .text_ellipsis()
                                 .child(entry.title.clone()),
                         )
-                        .child(
-                            muted(p, entry.username.clone())
-                                .whitespace_nowrap()
-                                .text_ellipsis(),
-                        ),
+                        .when(!entry.username.is_empty(), |heading| {
+                            heading.child(
+                                muted(p, entry.username.clone())
+                                    .whitespace_nowrap()
+                                    .text_ellipsis(),
+                            )
+                        }),
                 ),
         );
         let value = |text: String| {
@@ -802,20 +869,51 @@ impl Latch {
         };
         let copy_hint = || div().text_color(p.color(Color::Muted)).child(Icon::Copy);
         body = body.child(ui::section(p, "Fields"));
-        body = body.child(
-            self.icon_row(
-                "detail-username",
-                Icon::User,
-                "Username",
-                None,
-                cx,
-                |this, _, cx| this.copy_field("username", cx),
+        if !entry.username.is_empty() {
+            body = body.child(
+                self.icon_row(
+                    "detail-username",
+                    Icon::User,
+                    "Username",
+                    None,
+                    cx,
+                    |this, _, cx| this.copy_selected(Copyable::Username, cx),
+                )
+                .child(value(entry.username.clone()))
+                .child(copy_hint()),
+            );
+        }
+        // `fields` holds the password, then each Custom Field value.
+        let secrets = std::iter::once((
+            Icon::KeyRound,
+            SharedString::new_static("Password"),
+            Copyable::Password,
+        ))
+        .chain(entry.fields.iter().map(|field| {
+            (
+                Icon::Asterisk,
+                SharedString::from(field.label.clone()),
+                Copyable::Field(field.label.clone()),
             )
-            .child(value(entry.username.clone()))
-            .child(copy_hint()),
-        );
-        if let Some(field) = self.fields.first() {
-            let revealed = self.reveal_until.is_some();
+        }));
+        for (index, (icon, label, copyable)) in secrets.enumerate() {
+            let Some(field) = self.fields.get(index) else {
+                break;
+            };
+            if field.read(cx).value().is_empty() {
+                continue;
+            }
+            let revealed = self.reveal_until.is_some_and(|(shown, _)| shown == index);
+            let name = copyable.name();
+            let copy_label = copyable.action();
+            // The password keeps its original ids; Custom Fields are numbered.
+            let (reveal_id, copy_id) = match index {
+                0 => ("reveal".into(), "copy".into()),
+                _ => (
+                    SharedString::from(format!("reveal-field-{}", index - 1)),
+                    SharedString::from(format!("copy-field-{}", index - 1)),
+                ),
+            };
             body = body.child(
                 div()
                     .flex()
@@ -823,8 +921,17 @@ impl Latch {
                     .gap(px(10.))
                     .h(px(ui::ROW))
                     .px(px(8.))
-                    .child(ui::tile(p, Icon::KeyRound, None))
-                    .child(div().w(px(80.)).flex_shrink_0().child("Password"))
+                    .child(ui::tile(p, icon, None))
+                    .child(
+                        div()
+                            .min_w(px(96.))
+                            .max_w(relative(0.4))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(label.clone()),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -835,27 +942,28 @@ impl Latch {
                             .text_color(p.color(Color::Muted))
                             .child(field.clone()),
                     )
-                    .child(self.button(
-                        "reveal",
-                        Some(if revealed { Icon::Clock } else { Icon::Eye }),
-                        if revealed { "Visible" } else { "Reveal" },
-                        ButtonKind::Ghost,
-                        |this, _, cx| {
-                            this.reveal_until = Some(SystemTime::now() + Duration::from_secs(10));
-                            if let Some(field) = this.fields.first() {
-                                field.update(cx, |field, cx| field.set_masked(false, cx));
-                            }
-                        },
-                        cx,
-                    ))
-                    .child(self.button(
-                        "copy",
-                        Some(Icon::Copy),
-                        "Copy",
-                        ButtonKind::Ghost,
-                        |this, _, cx| this.copy_field("password", cx),
-                        cx,
-                    )),
+                    .child(
+                        self.button(
+                            reveal_id,
+                            Some(if revealed { Icon::Clock } else { Icon::Eye }),
+                            if revealed { "Visible" } else { "Reveal" },
+                            ButtonKind::Ghost,
+                            move |this, _, cx| this.show_secret(Some(index), cx),
+                            cx,
+                        )
+                        .accessibility_label(format!("Reveal {name}")),
+                    )
+                    .child(
+                        self.button(
+                            copy_id,
+                            Some(Icon::Copy),
+                            "Copy",
+                            ButtonKind::Ghost,
+                            move |this, _, cx| this.copy_selected(copyable.clone(), cx),
+                            cx,
+                        )
+                        .accessibility_label(copy_label),
+                    ),
             );
         }
         if let Some(url) = entry.url.clone() {
@@ -909,7 +1017,7 @@ impl Latch {
                     "One-time code",
                     None,
                     cx,
-                    |this, _, cx| this.copy_field("totp", cx),
+                    |this, _, cx| this.copy_selected(Copyable::Totp, cx),
                 )
                 .child(
                     div()
@@ -953,6 +1061,8 @@ impl Latch {
                 false,
                 cx,
                 |this, window, cx| {
+                    // The confirmation never shows a secret, so hide any revealed one.
+                    this.show_secret(None, cx);
                     this.page = Page::Delete;
                     window.focus(&this.focus, cx);
                     cx.notify();
@@ -1063,33 +1173,27 @@ impl Latch {
             .min_h_0()
             .track_scroll(&self.palette_scroll)
             .overflow_y_scroll();
-        let filter = self.action_query.read(cx).value().trim().to_lowercase();
-        let mut first = true;
-        for (index, command) in COMMANDS.iter().enumerate() {
-            if !command.label.to_lowercase().contains(&filter) {
-                continue;
-            }
-            let id = command.id;
+        let items = self.palette_items(cx);
+        let first = items.first().map(|(index, _)| *index);
+        for (index, item) in items {
+            let shortcut = item.shortcut();
             let row = self
                 .row(
                     ("palette", index),
-                    ui::tile(p, command.icon, None),
-                    command.label,
+                    ui::tile(p, item.icon(), None),
+                    item.label(),
                     None,
-                    first && filter_focused,
+                    first == Some(index) && filter_focused,
                     cx,
-                    move |this, window, cx| this.run_command(id, window, cx),
+                    move |this, window, cx| this.run_palette_item(item.clone(), window, cx),
                 )
                 .h(px(34.))
                 .children(
-                    command
-                        .shortcut
-                        .and_then(|action| kbd(p, &format!("secondary-{}", action.chord()))),
+                    shortcut.and_then(|action| kbd(p, &format!("secondary-{}", action.chord()))),
                 );
             rows = rows.child(row);
-            first = false;
         }
-        if first {
+        if first.is_none() {
             rows = rows.child(div().p(px(10.)).child(muted(p, "No matching actions")));
         }
         let panel = div()
@@ -1984,8 +2088,12 @@ impl Render for Latch {
                     this.open_actions(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &CopyUsername, _, cx| this.copy_field("username", cx)))
-            .on_action(cx.listener(|this, _: &CopyTotp, _, cx| this.copy_field("totp", cx)))
+            .on_action(cx.listener(|this, _: &CopyUsername, _, cx| {
+                this.copy_selected(Copyable::Username, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &CopyTotp, _, cx| this.copy_selected(Copyable::Totp, cx)),
+            )
             .on_action(cx.listener(|this, _: &Next, window, cx| this.move_selection(1, window, cx)))
             .on_action(
                 cx.listener(|this, _: &Previous, window, cx| this.move_selection(-1, window, cx)),

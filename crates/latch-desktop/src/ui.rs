@@ -12,7 +12,7 @@ gpui_kit::assets::icon_assets!(pub Icons, [
     ExternalLink, Eye, Globe, Info, KeyRound, Lock, LockKeyhole, Mail, Palette, Pencil, Plus,
     RefreshCw, Search, Settings, ShieldAlert, ShieldCheck, TriangleAlert, User, WandSparkles,
     WindowClose, WindowMaximize, WindowMinimize, WindowRestore, Trash, FingerprintPattern, FileText,
-    RotateCw, LogIn,
+    RotateCw, LogIn, Asterisk,
 ]);
 
 pub use gpui_kit::assets::IconName as Icon;

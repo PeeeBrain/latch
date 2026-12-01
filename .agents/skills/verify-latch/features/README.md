@@ -25,6 +25,7 @@ Every recipe below passes as written.
 
 - [Setup and unlock](./unlock.md): Provision, password rules, lock, Access, wrong password, Lockout.
 - [Credentials](./credentials.md): new, edit, required fields, details, delete, persistence.
+- [Custom Fields](./custom-fields.md): add, remove, field-only Credentials, details, Ctrl+K copy, Enter and Browse subtitle without a password. Run at `720x640`.
 - [Search and copy](./search-copy.md): filtering, copy password, username, one-time code, clipboard on lock.
 - [Command Palette](./palette.md): Ctrl+K actions, `>` root commands, Escape, the unsaved-draft guard.
 - [Password generator](./generator.md): open, length, use, copy, discard. Run at `720x900`.

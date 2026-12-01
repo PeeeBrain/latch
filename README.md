@@ -85,7 +85,7 @@ Latch opens one command window. Create or unlock a vault, then type to filter cr
 | --- | --- | --- |
 | Show or hide Latch from any app | Ctrl+Space | Ctrl+Space |
 | Move through the list | Up / Down | Up / Down |
-| Copy the selected password, or run the selected command | Enter | Enter |
+| Copy the selected password (or first Custom Field), or run the selected command | Enter | Enter |
 | Actions for the selected credential (details, edit, copy other fields) | Ctrl+K | Cmd+K |
 | New credential | Ctrl+N | Cmd+N |
 | Edit selected credential | Ctrl+Shift+E | Cmd+Shift+E |
@@ -96,7 +96,7 @@ Latch opens one command window. Create or unlock a vault, then type to filter cr
 | Go back | Escape | Escape |
 | Move between controls | Tab / Shift+Tab | Tab / Shift+Tab |
 
-You can unlock with a master password or a device key: Windows Hello, macOS Keychain, or on Linux the polkit prompt described above. Latch also has timed password reveal, TOTP codes, a configurable password generator, SimpleLogin and DuckDuckGo email aliases, local password health checks, optional breach checks, and switching between master password and device key.
+You can unlock with a master password or a device key: Windows Hello, macOS Keychain, or on Linux the polkit prompt described above. Latch also has timed password reveal, Custom Fields for tokens and other labeled secrets, TOTP codes, a configurable password generator, SimpleLogin and DuckDuckGo email aliases, local password health checks, optional breach checks, and switching between master password and device key.
 
 **Timers.** The vault locks after 30 minutes without activity. Copied secrets clear from the clipboard after 30 seconds, unless something else has been copied since.
 
