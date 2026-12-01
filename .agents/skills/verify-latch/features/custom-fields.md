@@ -92,6 +92,9 @@ expect focus field 5
 shot edit-removed
 press ctrl-s
 expect notice Saved to encrypted vault
+# Enter copies the password first, so the next copy proves itself.
+press enter
+expect clipboard gh secret
 press ctrl-k
 type tok
 shot actions-after-remove
@@ -109,6 +112,7 @@ shot actions-command-mode
 press ctrl-a
 type copy
 press enter
+# A copy here would be the hidden username, octo@example.com.
 expect clipboard hf_write_value
 ```
 
