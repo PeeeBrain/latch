@@ -111,15 +111,17 @@ impl TextInput {
             shift: true,
             ..gpui_kit::Modifiers::secondary_key()
         };
-        if self.secret
-            && !self.read_only
-            && event.keystroke.key == "h"
-            && event.keystroke.modifiers == chord
-        {
+        if event.keystroke.key != "h" || event.keystroke.modifiers != chord {
+            return;
+        }
+        // Every field records the hold, so a press that began elsewhere never
+        // reveals the secret it is clicked into.
+        let held = cx.default_global::<PeekHeld>();
+        let fresh = !event.is_held && !held.0;
+        held.0 = true;
+        if self.secret && !self.read_only {
             cx.stop_propagation();
-            let held = cx.default_global::<PeekHeld>();
-            if !event.is_held && !held.0 {
-                held.0 = true;
+            if fresh {
                 self.toggle_mask(cx);
             }
         }
@@ -1114,6 +1116,21 @@ mod tests {
         });
         cx.update(|window, cx| window.press("secondary-shift-h", cx));
         assert_eq!(shown(cx), "•••••••");
+        // A hold that began in another field never reveals this one.
+        let press = |is_held| KeyDownEvent {
+            keystroke: chord.clone(),
+            is_held,
+            prefer_character_input: false,
+        };
+        let title = cx.new(|cx| TextInput::new("Title", false, cx));
+        cx.update(|window, cx| {
+            title.update(cx, |title, cx| title.on_key_down(&press(false), window, cx))
+        });
+        cx.simulate_event(press(false));
+        assert_eq!(shown(cx), "•••••••");
+        cx.simulate_event(KeyUpEvent {
+            keystroke: chord.clone(),
+        });
         // A new value hides a shown secret again.
         cx.update(|window, cx| window.press("secondary-shift-h", cx));
         input.update(cx, |input, cx| input.set_value("hunter3".into(), cx));
