@@ -104,14 +104,14 @@ impl TextInput {
     /// key's repeats are swallowed until H is released, so release timing
     /// never decides the state.
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let modifiers = &keystroke.modifiers;
+        let chord = gpui_kit::Modifiers {
+            shift: true,
+            ..gpui_kit::Modifiers::secondary_key()
+        };
         if self.secret
             && !self.read_only
-            && keystroke.key == "h"
-            && modifiers.secondary()
-            && modifiers.shift
-            && !modifiers.alt
+            && event.keystroke.key == "h"
+            && event.keystroke.modifiers == chord
         {
             cx.stop_propagation();
             if !event.is_held && !self.peek_held {
