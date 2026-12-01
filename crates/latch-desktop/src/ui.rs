@@ -9,7 +9,7 @@ use gpui_kit::{Div, Hsla, SharedString, div, hsla, prelude::*, px};
 // window controls.
 gpui_kit::assets::icon_assets!(pub Icons, [
     AtSign, Check, ChevronLeft, ChevronRight, CircleAlert, Clock, Copy, Dices, Download,
-    ExternalLink, Eye, Globe, Info, KeyRound, Lock, LockKeyhole, Mail, Palette, Pencil, Plus,
+    ExternalLink, Eye, EyeOff, Globe, Info, KeyRound, Lock, LockKeyhole, Mail, Palette, Pencil, Plus,
     RefreshCw, Search, Settings, ShieldAlert, ShieldCheck, TriangleAlert, User, WandSparkles,
     WindowClose, WindowMaximize, WindowMinimize, WindowRestore, Trash, FingerprintPattern, FileText,
     RotateCw, LogIn, Asterisk,

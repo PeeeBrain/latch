@@ -3,6 +3,7 @@ use crate::theme::{Color, Palette};
 use crate::ui;
 use std::ops::Range;
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
@@ -33,6 +34,7 @@ gpui_kit::actions!(
         Paste,
         Cut,
         Copy,
+        ToggleMask,
     ]
 );
 
@@ -87,6 +89,13 @@ impl TextInput {
         self.masked = masked;
         self.last_layout = None;
         cx.notify();
+    }
+    /// Shows or hides an editable secret. Read-only secrets are revealed by
+    /// their owner, which also masks them again.
+    fn toggle_mask(&mut self, _: &ToggleMask, _: &mut Window, cx: &mut Context<Self>) {
+        if self.secret && !self.read_only {
+            self.set_masked(!self.masked, cx);
+        }
     }
     pub fn composing(&self) -> bool {
         self.marked_range.is_some()
@@ -779,12 +788,38 @@ impl Element for TextElement {
     }
 }
 
+impl TextInput {
+    /// Trailing eye that shows or hides an editable secret. The input's own
+    /// mouse-down still focuses it; Ctrl/Cmd+Shift+H does the same from the keyboard.
+    fn peek_toggle(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = palette.color(Color::Muted);
+        let text = palette.color(Color::InputText);
+        let (icon, label) = if self.masked {
+            (ui::Icon::Eye, "Show secret")
+        } else {
+            (ui::Icon::EyeOff, "Hide secret")
+        };
+        div()
+            .id("peek")
+            .flex_shrink_0()
+            .role(gpui_kit::Role::Button)
+            .aria_label(label)
+            .cursor(CursorStyle::PointingHand)
+            .text_color(muted)
+            .hover(move |style| style.text_color(text))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_mask(&ToggleMask, window, cx)))
+            .child(icon)
+            .test_support()
+    }
+}
+
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.global::<Palette>().clone();
         let border = palette.color(Color::Border);
         let focus = palette.color(Color::Focus);
         let bare = self.bare;
+        let peek = self.secret && !self.read_only;
         div()
             .flex()
             .id("input")
@@ -819,6 +854,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::toggle_mask))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -842,9 +878,18 @@ impl Render for TextInput {
                     .child(
                         div()
                             .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
                             .px(px(10.))
                             .py(px(6.))
-                            .child(TextElement { input: cx.entity() }),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(TextElement { input: cx.entity() }),
+                            )
+                            .when(peek, |row| row.child(self.peek_toggle(&palette, cx))),
                     )
             })
     }
@@ -882,6 +927,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-c", Copy, Some("TextInput")),
         KeyBinding::new("ctrl-x", Cut, Some("TextInput")),
         KeyBinding::new("cmd-x", Cut, Some("TextInput")),
+        KeyBinding::new("ctrl-shift-h", ToggleMask, Some("TextInput")),
+        KeyBinding::new("cmd-shift-h", ToggleMask, Some("TextInput")),
     ]);
 }
 
@@ -961,5 +1008,29 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[gpui_kit::test]
+    fn peek_toggles_editable_secrets_only(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            cx.set_global(Palette::fallback(true));
+        });
+        let (input, cx) = cx.add_window_view(|_, cx| TextInput::new("Password", true, cx));
+        let shown = |cx: &mut gpui_kit::VisualTestContext| {
+            input.read_with(cx, |input, _| input.display_text())
+        };
+        input.update(cx, |input, cx| input.set_value("hunter2".into(), cx));
+        cx.update(|window, cx| window.click("peek", cx));
+        assert_eq!(shown(cx), "hunter2");
+        assert!(cx.update(|window, cx| input.focus_handle(cx).is_focused(window)));
+        cx.update(|window, cx| window.press("ctrl-shift-h", cx));
+        assert_eq!(shown(cx), "•••••••");
+        // Details owns its read-only secrets and their timed reveal.
+        input.update(cx, |input, _| input.read_only());
+        cx.update(|window, cx| window.press("ctrl-shift-h", cx));
+        assert_eq!(shown(cx), "•••••••");
     }
 }
