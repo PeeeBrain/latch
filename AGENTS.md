@@ -67,7 +67,7 @@ We need to be on the same page with terminology. When communicating, use this la
   cargo test -p latch-desktop --locked
   ```
 
-- CI (`ci.yml`) runs path-filtered jobs: `native` (fmt/check/clippy/tests on Windows, macOS, Linux), `release-tooling` (release script tests, when `scripts/` changes), and `workflows` (actionlint, when workflows change), gated by `CI status`. `security.yml` runs `cargo audit`. You don't need to run the release or workflow checks locally.
+- CI (`ci.yml`) runs path-filtered jobs: `native` (fmt/clippy/tests and a release build on Windows, macOS, Linux as parallel jobs, plus core-only legacy-vault compatibility on Linux), `release-tooling` (release script tests, when `scripts/` changes), and `workflows` (actionlint, when workflows change), gated by `CI status`. `security.yml` runs `cargo audit`. You don't need to run the release or workflow checks locally.
 
 ## Pull requests
 

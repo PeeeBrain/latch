@@ -27,15 +27,119 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-native-${{ github.event_name }}-${{ github.head_ref || inputs.release-tag || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # PRs share a group and cancel; every other run gets its own group, so a main push
+  # (the only cache writer) is never cancelled or replaced while queued.
+  group: ${{ github.workflow }}-native-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
+  LINUX_PACKAGES: clang cmake pkg-config libasound2-dev libfontconfig1-dev libfreetype-dev libssl-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libx11-xcb-dev libgtk-3-dev libayatana-appindicator3-dev libfuse2
 
+# Each job builds one profile and feature set, so its cache holds one copy of the deps.
+# A second set in the same job would recompile GPUI.
 jobs:
+  validate:
+    name: Validate (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [blacksmith-4vcpu-windows-2025, blacksmith-6vcpu-macos-latest, blacksmith-4vcpu-ubuntu-2404]
+    runs-on: ${{ matrix.os }}
+    env:
+      # No debuginfo: about half the target dir, so faster links and cache restores.
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - &defender
+        name: Skip Defender scans of build output
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.release-tag || github.sha }}
+      - uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          components: rustfmt, clippy
+      - uses: swatinem/rust-cache@v2
+        with:
+          shared-key: native-validate
+          # Only main CI writes caches; PRs and releases consume them.
+          save-if: ${{ inputs.save-cache }}
+          cache-bin: false
+      # Linux packages live here, not in a local action, so release retries of older
+      # tags (which check out the tag) still find them. The Ubuntu mirror has taken
+      # 8 minutes to serve these, so apt's lists and downloads are cached. The key covers
+      # the image's installed packages and the week, so cached lists are at most a week old.
+      - &apt-key
+        name: Linux package cache key
+        if: runner.os == 'Linux'
+        id: apt
+        run: echo "key=apt-$(date +%G-%V)-$(dpkg-query -W | sha256sum | cut -c1-16)-$(echo "$LINUX_PACKAGES" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - &apt-restore
+        if: runner.os == 'Linux'
+        id: apt-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/apt
+          key: ${{ steps.apt.outputs.key }}
+      - &apt-install
+        name: Linux dependencies
+        if: runner.os == 'Linux'
+        env:
+          # The AppImage bundles these libraries, so releases fetch fresh lists.
+          REFRESH: ${{ inputs.release-tag != '' || inputs.sign }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/apt/archives/partial ~/apt/lists/partial
+          apt=(sudo apt-get -o Dir::Cache::Archives="$HOME/apt/archives" -o Dir::State::Lists="$HOME/apt/lists")
+          if [ "$REFRESH" = true ]; then
+            "${apt[@]}" update --error-on=any
+          elif ! compgen -G "$HOME/apt/lists/*_Packages" > /dev/null; then
+            "${apt[@]}" update
+          fi
+          # shellcheck disable=SC2086 # one word per package
+          "${apt[@]}" install -y $LINUX_PACKAGES
+          sudo chown -R "$USER" ~/apt
+      - &apt-save
+        if: runner.os == 'Linux' && inputs.save-cache && steps.apt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/apt
+          key: ${{ steps.apt.outputs.key }}
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      # Clippy type-checks every target, so a separate cargo check adds nothing.
+      - name: Strict Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --locked
+
+  # Core-only and OS-independent, so it runs once, beside the native jobs.
+  compat:
+    name: Historical vault compatibility
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.release-tag || github.sha }}
+      - uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          components: clippy
+      - uses: swatinem/rust-cache@v2
+        with:
+          shared-key: native-compat
+          save-if: ${{ inputs.save-cache }}
+          cache-bin: false
+      - name: Strict compatibility Clippy
+        run: cargo clippy -p latch-core --all-targets --all-features --locked -- -D warnings
+      - name: Historical vault compatibility tests
+        run: cargo test -p latch-core --features legacy-oauth --locked
+
   package:
-    name: Native Rust (${{ matrix.os }})
+    name: Build (${{ matrix.platform }})
     strategy:
       fail-fast: false
       matrix:
@@ -51,6 +155,7 @@ jobs:
             formats: deb,appimage
     runs-on: ${{ matrix.os }}
     steps:
+      - *defender
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.release-tag || github.sha }}
@@ -59,35 +164,15 @@ jobs:
         with:
           python-version: '3.13'
       - uses: dtolnay/rust-toolchain@1.98.1
-        with:
-          components: rustfmt, clippy
       - uses: swatinem/rust-cache@v2
-        id: cache
         with:
-          workspaces: '. -> target'
-          shared-key: native-ci
-          # Only main CI writes the full validation cache; PRs and releases consume it.
+          shared-key: native-release
           save-if: ${{ inputs.save-cache }}
           cache-bin: false
-      - name: Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake pkg-config libasound2-dev libfontconfig1-dev libfreetype-dev libssl-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev libx11-xcb-dev libgtk-3-dev libayatana-appindicator3-dev libfuse2
-      - name: Check formatting
-        run: cargo fmt -p latch-core -p latch-desktop -- --check
-      - name: Check native application
-        run: cargo check -p latch-desktop --all-targets --locked
-      - name: Core tests without legacy OAuth
-        run: cargo test -p latch-core --locked
-      - name: Native flow tests
-        run: cargo test -p latch-desktop --locked
-      - name: Historical vault compatibility tests
-        run: cargo test -p latch-core --features legacy-oauth --locked
-      - name: Strict Clippy
-        run: cargo clippy -p latch-core -p latch-desktop --all-targets --locked -- -D warnings
-      - name: Strict compatibility Clippy
-        run: cargo clippy -p latch-core --all-targets --all-features --locked -- -D warnings
+      - *apt-key
+      - *apt-restore
+      - *apt-install
+      - *apt-save
       - name: Build native application on CI
         run: cargo build -p latch-desktop --release --locked
       - name: Upload review executable
@@ -108,6 +193,17 @@ jobs:
       - name: Verify packaging tool
         if: inputs.package || inputs.sign || inputs.release-tag != ''
         run: cargo packager --version
+      # cargo-packager writes AppRun as 0764, and current appimagetool rejects an AppRun
+      # others cannot execute. It downloads only missing tools, so place a 0755 copy first.
+      - name: Place AppImage runtime
+        if: runner.os == 'Linux' && (inputs.package || inputs.sign || inputs.release-tag != '')
+        run: |
+          set -euo pipefail
+          apprun="$HOME/.cache/.cargo-packager/AppImage/AppRun-x86_64"
+          mkdir -p "$(dirname "$apprun")"
+          curl -fsSL --retry 3 -o "$apprun" https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          echo "f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f  $apprun" | sha256sum -c -
+          chmod 755 "$apprun"
       - name: Package review application
         if: inputs.package && inputs.release-tag == '' && !inputs.sign
         working-directory: crates/latch-desktop
@@ -138,11 +234,3 @@ jobs:
           path: ${{ (inputs.release-tag != '' || inputs.sign) && 'target/release-assets/*' || 'target/native-packages/**' }}
           if-no-files-found: error
           retention-days: 14
-      - name: Record cache result
-        if: always()
-        shell: bash
-        env:
-          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
-          SAVE_CACHE: ${{ inputs.save-cache }}
-        run: |
-          printf '### Native cache\n\nExact hit: %s\n\nWriter enabled: %s\n' "$CACHE_HIT" "$SAVE_CACHE" >> "$GITHUB_STEP_SUMMARY"
