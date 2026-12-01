@@ -143,6 +143,13 @@ enum PaletteItem {
     Copy(Copyable),
 }
 impl PaletteItem {
+    /// Whether a lowercase filter finds this row. A Custom Field also matches
+    /// without its display quotes, so "copy write" finds Copy “Write token”.
+    fn matches(&self, filter: &str) -> bool {
+        self.label().to_lowercase().contains(filter)
+            || matches!(self, Self::Copy(Copyable::Field(label))
+                if format!("copy {}", label.to_lowercase()).contains(filter))
+    }
     fn label(&self) -> SharedString {
         match self {
             Self::Command(command) => command.label.into(),
@@ -612,8 +619,9 @@ impl Latch {
                     Ok(Reply::Detail(entry)) => {
                         // The password, then each Custom Field value, masked.
                         this.fields.clear();
-                        for value in std::iter::once(&entry.password).chain(entry.fields.iter().map(|field| &field.value)) {
-                            let field = cx.new(|cx| TextInput::new("", true, cx).bare());
+                        // Each input is named for screen readers; empty ones are never drawn.
+                        for (name, value) in std::iter::once(("Password", &entry.password)).chain(entry.fields.iter().map(|field| (field.label.as_str(), &field.value))) {
+                            let field = cx.new(|cx| TextInput::new(name, true, cx).bare());
                             field.update(cx, |field, cx| { field.set_value(value.clone(), cx); field.read_only(); });
                             this.fields.push(field);
                         }
@@ -1274,13 +1282,7 @@ impl Latch {
             )
             .chain(rest.iter().map(PaletteItem::Command))
             .enumerate()
-            // Quotes around a Custom Field label are display only.
-            .filter(|(_, item)| {
-                item.label()
-                    .to_lowercase()
-                    .replace(['“', '”'], "")
-                    .contains(&filter)
-            })
+            .filter(|(_, item)| item.matches(&filter))
             .collect()
     }
     fn run_palette_item(&mut self, item: PaletteItem, window: &mut Window, cx: &mut Context<Self>) {
