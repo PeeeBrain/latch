@@ -77,9 +77,9 @@ click reveal-field-1
 shot details-revealed
 click copy-field-0
 expect clipboard hf_read_value
-# field-actions: Ctrl+K, "write", Enter.
+# field-actions: Ctrl+K, "copy write" (no quotes needed), Enter.
 press ctrl-k
-type write
+type copy write
 shot actions-filtered
 press enter
 expect clipboard hf_write_value

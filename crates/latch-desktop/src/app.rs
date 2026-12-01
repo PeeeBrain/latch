@@ -1274,7 +1274,13 @@ impl Latch {
             )
             .chain(rest.iter().map(PaletteItem::Command))
             .enumerate()
-            .filter(|(_, item)| item.label().to_lowercase().contains(&filter))
+            // Quotes around a Custom Field label are display only.
+            .filter(|(_, item)| {
+                item.label()
+                    .to_lowercase()
+                    .replace(['“', '”'], "")
+                    .contains(&filter)
+            })
             .collect()
     }
     fn run_palette_item(&mut self, item: PaletteItem, window: &mut Window, cx: &mut Context<Self>) {

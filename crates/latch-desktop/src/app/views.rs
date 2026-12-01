@@ -1055,6 +1055,8 @@ impl Latch {
                 false,
                 cx,
                 |this, window, cx| {
+                    // The confirmation never shows a secret, so hide any revealed one.
+                    this.show_secret(None, cx);
                     this.page = Page::Delete;
                     window.focus(&this.focus, cx);
                     cx.notify();
