@@ -100,8 +100,10 @@ impl TextInput {
     pub fn composing(&self) -> bool {
         self.marked_range.is_some()
     }
+    /// Replaces the value; a secret starts masked again.
     pub fn set_value(&mut self, value: String, cx: &mut Context<Self>) {
         self.reset();
+        self.masked = self.secret;
         self.content = Zeroizing::new(value);
         self.selected_range = self.content.len()..self.content.len();
         cx.notify();
@@ -789,8 +791,8 @@ impl Element for TextElement {
 }
 
 impl TextInput {
-    /// Trailing eye that shows or hides an editable secret. The input's own
-    /// mouse-down still focuses it; Ctrl/Cmd+Shift+H does the same from the keyboard.
+    /// Trailing eye that shows or hides an editable secret, like Ctrl/Cmd+Shift+H.
+    /// It focuses the field but leaves the cursor and selection where they were.
     fn peek_toggle(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = palette.color(Color::Muted);
         let text = palette.color(Color::InputText);
@@ -807,19 +809,35 @@ impl TextInput {
             .cursor(CursorStyle::PointingHand)
             .text_color(muted)
             .hover(move |style| style.text_color(text))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_mask(&ToggleMask, window, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.focus_handle, cx);
+                    this.toggle_mask(&ToggleMask, window, cx);
+                }),
+            )
             .child(icon)
             .test_support()
     }
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.global::<Palette>().clone();
         let border = palette.color(Color::Border);
         let focus = palette.color(Color::Focus);
         let bare = self.bare;
         let peek = self.secret && !self.read_only;
+        // A shown secret hides again once its field or the window loses focus;
+        // both redraw the window.
+        if peek
+            && !self.masked
+            && !(window.is_window_active() && self.focus_handle.is_focused(window))
+        {
+            self.masked = true;
+            self.last_layout = None;
+        }
         div()
             .flex()
             .id("input")
@@ -887,6 +905,7 @@ impl Render for TextInput {
                                 div()
                                     .flex_1()
                                     .min_w_0()
+                                    .overflow_hidden()
                                     .child(TextElement { input: cx.entity() }),
                             )
                             .when(peek, |row| row.child(self.peek_toggle(&palette, cx))),
@@ -1022,11 +1041,26 @@ mod tests {
         let shown = |cx: &mut gpui_kit::VisualTestContext| {
             input.read_with(cx, |input, _| input.display_text())
         };
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
         input.update(cx, |input, cx| input.set_value("hunter2".into(), cx));
+        input.update(cx, |input, _| input.selected_range = 1..3);
         cx.update(|window, cx| window.click("peek", cx));
         assert_eq!(shown(cx), "hunter2");
         assert!(cx.update(|window, cx| input.focus_handle(cx).is_focused(window)));
+        assert_eq!(
+            input.read_with(cx, |input, _| input.selected_range.clone()),
+            1..3
+        );
         cx.update(|window, cx| window.press("ctrl-shift-h", cx));
+        assert_eq!(shown(cx), "•••••••");
+        // Leaving the window, or a new value, hides a shown secret again.
+        cx.update(|window, cx| window.press("ctrl-shift-h", cx));
+        cx.deactivate_window();
+        cx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(shown(cx), "•••••••");
+        cx.update(|window, cx| window.press("ctrl-shift-h", cx));
+        input.update(cx, |input, cx| input.set_value("hunter3".into(), cx));
         assert_eq!(shown(cx), "•••••••");
         // Details owns its read-only secrets and their timed reveal.
         input.update(cx, |input, _| input.read_only());

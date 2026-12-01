@@ -10,7 +10,7 @@ The user adds a Credential from a form (Title, Username, Password, Website, Auth
 - `cred-details` shows a Credential with edit and delete.
 - `cred-delete` removes a Credential after confirmation.
 - `cred-persist` keeps changes across lock and unlock, encrypted at rest.
-- `cred-peek` shows or hides a typed secret with the eye inside the field or Ctrl+Shift+H, without moving focus.
+- `cred-peek` shows or hides a typed secret with the eye inside the field or Ctrl+Shift+H, without moving focus. It hides again when the field or window loses focus.
 
 ## How to get to it (user POV)
 
