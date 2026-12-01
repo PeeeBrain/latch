@@ -2350,6 +2350,23 @@ mod tests {
                 );
                 assert_eq!(view.read(cx).previews.len(), index + 1);
                 window.draw(cx).clear(cx);
+                // The Edit page cannot show Custom Fields yet; saving must keep
+                // them. The first Credential has none, so a blank password fails.
+                if index > 0 {
+                    view.read(cx)
+                        .vault
+                        .lock()
+                        .unwrap()
+                        .with_vault(|storage, workspace| {
+                            let mut credential = workspace.credentials[index].clone();
+                            credential.fields.push(latch_core::vault::CustomField {
+                                label: "Token".into(),
+                                value: format!("token {method}"),
+                            });
+                            latch_core::vault::entries::update(workspace, storage, credential)
+                        })
+                        .unwrap();
+                }
             });
             // Select the credential just created, using the real search field.
             cx.simulate_keystrokes("ctrl-a");
@@ -2448,7 +2465,7 @@ mod tests {
                 .unwrap()
                 .with_vault(|_, workspace| {
                     assert_eq!(workspace.credentials.len(), methods.len());
-                    for method in methods {
+                    for (index, method) in methods.iter().enumerate() {
                         let credential = workspace
                             .credentials
                             .iter()
@@ -2459,6 +2476,18 @@ mod tests {
                         assert_eq!(credential.username, "person@example.com");
                         assert_eq!(credential.password, "updated credential secret");
                         assert_eq!(credential.url.as_deref(), Some("https://zara.invalid/"));
+                        let fields: Vec<_> = credential
+                            .fields
+                            .iter()
+                            .map(|field| (field.label.as_str(), field.value.as_str()))
+                            .collect();
+                        let token = format!("token {method}");
+                        let expected = if index > 0 {
+                            vec![("Token", token.as_str())]
+                        } else {
+                            vec![]
+                        };
+                        assert_eq!(fields, expected);
                     }
                     Ok(())
                 })

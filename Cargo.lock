@@ -4360,6 +4360,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "totp-lite",
+ "unicase",
  "url",
  "zeroize",
  "zxcvbn",

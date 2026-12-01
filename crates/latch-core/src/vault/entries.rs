@@ -102,8 +102,7 @@ fn validate(entry: &mut Entry) -> Result<(), String> {
         if label.is_empty() || label.len() > 64 {
             return Err("Field labels are required and must be at most 64 bytes".into());
         }
-        // Upper then lower folds case pairs like ς/Σ/σ without a Unicode crate.
-        if !labels.insert(label.to_uppercase().to_lowercase()) {
+        if !labels.insert(unicase::UniCase::new(label).to_folded_case()) {
             return Err(format!("Two fields are labeled \"{label}\""));
         }
         if field.value.trim().is_empty() || field.value.len() > 4096 {
@@ -407,6 +406,7 @@ mod tests {
             vec![field("Token", "line one\rline two")],
             vec![field("Token", "a"), field(" token ", "b")],
             vec![field("Σ", "a"), field("ς", "b")],
+            vec![field("Fuß", "a"), field("FUẞ", "b")],
         ] {
             let (storage, _dir) = test_storage();
             let mut workspace = unlocked_workspace();
@@ -415,6 +415,13 @@ mod tests {
             assert!(update(&mut workspace, &storage, credential).is_err());
             assert!(workspace.credentials[0].fields.is_empty());
         }
+
+        // Distinct under Unicode case folding, so both may be kept.
+        let (storage, _dir) = test_storage();
+        let mut workspace = unlocked_workspace();
+        let mut credential = replacement(None);
+        credential.fields = vec![field("I", "a"), field("ı", "b")];
+        update(&mut workspace, &storage, credential).unwrap();
     }
 
     #[test]
