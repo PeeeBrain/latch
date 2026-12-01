@@ -1186,6 +1186,10 @@ impl Latch {
             Some(current) => (current as isize + step).rem_euclid(len) as usize,
             None => 0,
         };
+        if index == 0 {
+            // Back on the filter, Enter runs the first row, so show it.
+            self.palette_scroll.set_offset(point(px(0.), px(0.)));
+        }
         window.focus(&stops[index], cx);
         cx.notify();
     }
