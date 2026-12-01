@@ -1,4 +1,6 @@
-use super::{storage::VaultStorage, workspace::Workspace, EncryptedVault, VaultData};
+use super::{
+    storage::VaultStorage, workspace::Workspace, EncryptedVault, VaultData, VAULT_VERSION,
+};
 use crate::auth::method::AuthMethod;
 use crate::crypto::aead;
 
@@ -24,7 +26,7 @@ pub fn provision(
     let encrypted = aead::encrypt(key, &json)?;
 
     let vault = EncryptedVault {
-        version: "2".to_string(),
+        version: VAULT_VERSION.to_string(),
         kdf: method.vault_tag().to_string(),
         salt: salt.to_string(),
         data: encrypted,

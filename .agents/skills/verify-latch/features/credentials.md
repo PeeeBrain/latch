@@ -5,7 +5,7 @@ The user adds a Credential from a form (Title, Username, Password, Website, Auth
 ## Sub-features
 
 - `cred-new` opens an empty form and saves a new Credential.
-- `cred-required` refuses a save with an empty Password and keeps the draft.
+- `cred-required` refuses a save with no Password (and no Custom Field) and keeps the draft. Username is optional.
 - `cred-edit` changes an existing Credential.
 - `cred-details` shows a Credential with edit and delete.
 - `cred-delete` removes a Credential after confirmation.
@@ -46,7 +46,7 @@ press tab tab tab ctrl-a backspace
 press ctrl-s
 expect page Edit
 expect focus field 2
-expect notice Password is required
+expect notice Add a password or a custom field
 shot required
 type second secret
 press ctrl-s

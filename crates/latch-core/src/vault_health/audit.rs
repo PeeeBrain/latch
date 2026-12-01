@@ -42,10 +42,17 @@ pub struct VaultHealthReport {
     pub weak_passwords: Vec<WeakPassword>,
     pub reused_passwords: Vec<ReusedPassword>,
     pub breached_credentials: Vec<BreachedCredential>,
+    /// Credentials with a password, the only ones checked.
     pub total_entries: usize,
     pub strong_passwords: usize,
     pub average_entropy: f64,
     pub breach_unavailable: Vec<String>,
+}
+
+/// Credentials VaultHealth checks: those with a password. Custom Fields are
+/// never checked.
+fn with_password(entries: &[Entry]) -> impl Iterator<Item = &Entry> {
+    entries.iter().filter(|entry| !entry.password.is_empty())
 }
 
 pub fn check_weak_passwords(entries: &[Entry]) -> Vec<WeakPassword> {
@@ -56,7 +63,7 @@ fn analyze_passwords(entries: &[Entry]) -> (Vec<WeakPassword>, f64) {
     let mut weak_passwords = Vec::new();
     let mut total_entropy = 0.0;
 
-    for entry in entries {
+    for entry in with_password(entries) {
         let report = crate::password_generator::analyze_password_strength(&entry.password);
         total_entropy += report.entropy;
 
@@ -83,7 +90,7 @@ fn analyze_passwords(entries: &[Entry]) -> (Vec<WeakPassword>, f64) {
 pub fn check_reused_passwords(entries: &[Entry]) -> Vec<ReusedPassword> {
     let mut password_map: HashMap<&str, Vec<ReusedEntry>> = HashMap::new();
 
-    for entry in entries {
+    for entry in with_password(entries) {
         password_map
             .entry(&entry.password)
             .or_default()
@@ -117,7 +124,7 @@ pub async fn check_breach_status(
     let mut breached_credentials = Vec::new();
     let mut unavailable = Vec::new();
 
-    for entry in entries {
+    for entry in with_password(entries) {
         match checker.check(&entry.password).await {
             Ok(Some(breach_data)) if breach_data.count > 0 => {
                 breached_credentials.push(BreachedCredential {
@@ -168,20 +175,21 @@ pub async fn check_vault_health(
     let (breached_credentials, breach_unavailable) = check_breach_status(entries, checker).await;
 
     let reused_entries_count: usize = reused_passwords.iter().map(|rp| rp.entries.len() - 1).sum();
+    let checked = with_password(entries).count();
 
     let overall_score = calculate_vault_health_score(
         weak_passwords.len(),
         reused_entries_count,
         breached_credentials.len(),
-        entries.len(),
+        checked,
     );
 
-    let strong_passwords = entries.len() - weak_passwords.len();
+    let strong_passwords = checked - weak_passwords.len();
 
-    let average_entropy = if entries.is_empty() {
+    let average_entropy = if checked == 0 {
         0.0
     } else {
-        total_entropy / entries.len() as f64
+        total_entropy / checked as f64
     };
 
     VaultHealthReport {
@@ -189,7 +197,7 @@ pub async fn check_vault_health(
         weak_passwords,
         reused_passwords,
         breached_credentials,
-        total_entries: entries.len(),
+        total_entries: checked,
         strong_passwords,
         average_entropy,
         breach_unavailable,
@@ -211,6 +219,7 @@ mod tests {
             icon_url: None,
             totp_secret: None,
             alias_provider_id: None,
+            fields: Vec::new(),
         }
     }
 
@@ -244,6 +253,32 @@ mod tests {
         assert!(!serde_json::to_string(&reused_passwords)
             .unwrap()
             .contains("samepass"));
+    }
+
+    #[tokio::test]
+    async fn credentials_without_a_password_are_not_checked() {
+        let mut token_only = create_test_entry("1", "Expo", "", "");
+        token_only.fields.push(crate::vault::CustomField {
+            label: "Access token".into(),
+            value: "password123".into(),
+        });
+        let mut mail = create_test_entry("3", "Mail", "user", "Tr0ub4dor&3!p@ss");
+        mail.fields.push(crate::vault::CustomField {
+            label: "Recovery code".into(),
+            value: "password123".into(),
+        });
+        let entries = vec![token_only, create_test_entry("2", "GitHub", "", ""), mail];
+        let checker = StubBreachChecker {
+            results: vec![(String::new(), 1), ("password123".into(), 1)],
+        };
+
+        let report = check_vault_health(&entries, &checker).await;
+
+        assert!(report.weak_passwords.is_empty());
+        assert!(report.reused_passwords.is_empty());
+        assert!(report.breached_credentials.is_empty());
+        assert_eq!(report.total_entries, 1);
+        assert_eq!(report.strong_passwords, 1);
     }
 
     #[test]
@@ -291,6 +326,7 @@ mod tests {
             icon_url: None,
             totp_secret: None,
             alias_provider_id: None,
+            fields: Vec::new(),
         }];
         let (breached, unavailable) = check_breach_status(&entries, &checker).await;
         assert!(unavailable.is_empty());
@@ -310,6 +346,7 @@ mod tests {
             icon_url: None,
             totp_secret: None,
             alias_provider_id: None,
+            fields: Vec::new(),
         }];
         let (breached, unavailable) = check_breach_status(&entries, &checker).await;
         assert!(unavailable.is_empty());

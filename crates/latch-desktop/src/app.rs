@@ -97,6 +97,9 @@ struct Draft {
     /// `(provider, username)` when an alias provider produced the username.
     /// It is saved only while the username still matches.
     alias: Option<(String, Zeroizing<String>)>,
+    /// Custom Fields of the Credential being replaced. The Edit page cannot
+    /// change them yet, so they are saved back unchanged.
+    fields: Vec<vault::CustomField>,
 }
 enum Reply {
     Browse(Vec<EntryPreview>),
@@ -1166,6 +1169,7 @@ impl Latch {
                     .alias_provider_id
                     .clone()
                     .map(|provider| (provider, Zeroizing::new(entry.username.clone()))),
+                fields: entry.fields.clone(),
             };
             for (field, value) in self.fields.iter().zip([
                 entry.title.clone(),
@@ -1308,6 +1312,7 @@ impl Latch {
                     url: Some(self.value(3, cx).to_string()).filter(|value| !value.is_empty()),
                     icon_url: None,
                     totp_secret: Some(self.value(4, cx).to_string()),
+                    fields: self.draft.fields.clone(),
                 };
                 self.work(cx, move |vault| {
                     vault.with_vault(|storage, workspace| {
@@ -1968,6 +1973,7 @@ mod tests {
                         url: Some("https://example.com/login".into()),
                         icon_url: Some("https://icons.duckduckgo.com/ip3/example.com.ico".into()),
                         has_totp: false,
+                        field_labels: Vec::new(),
                     });
                 }
                 this.load_favicons(cx);
@@ -2344,6 +2350,23 @@ mod tests {
                 );
                 assert_eq!(view.read(cx).previews.len(), index + 1);
                 window.draw(cx).clear(cx);
+                // The Edit page cannot show Custom Fields yet; saving must keep
+                // them. The first Credential has none, so a blank password fails.
+                if index > 0 {
+                    view.read(cx)
+                        .vault
+                        .lock()
+                        .unwrap()
+                        .with_vault(|storage, workspace| {
+                            let mut credential = workspace.credentials[index].clone();
+                            credential.fields.push(latch_core::vault::CustomField {
+                                label: "Token".into(),
+                                value: format!("token {method}"),
+                            });
+                            latch_core::vault::entries::update(workspace, storage, credential)
+                        })
+                        .unwrap();
+                }
             });
             // Select the credential just created, using the real search field.
             cx.simulate_keystrokes("ctrl-a");
@@ -2384,7 +2407,7 @@ mod tests {
                 cx.update(|window, cx| {
                     let this = view.read(cx);
                     assert_eq!(this.page, Page::Edit);
-                    assert!(this.notice.contains("Password is required"));
+                    assert_eq!(this.notice, "Add a password or a custom field");
                     assert_eq!(this.fields[0].read(cx).value(), "Renamed enter");
                     assert_eq!(this.fields[1].read(cx).value(), "person@example.com");
                     window.draw(cx).clear(cx);
@@ -2442,7 +2465,7 @@ mod tests {
                 .unwrap()
                 .with_vault(|_, workspace| {
                     assert_eq!(workspace.credentials.len(), methods.len());
-                    for method in methods {
+                    for (index, method) in methods.iter().enumerate() {
                         let credential = workspace
                             .credentials
                             .iter()
@@ -2453,6 +2476,18 @@ mod tests {
                         assert_eq!(credential.username, "person@example.com");
                         assert_eq!(credential.password, "updated credential secret");
                         assert_eq!(credential.url.as_deref(), Some("https://zara.invalid/"));
+                        let fields: Vec<_> = credential
+                            .fields
+                            .iter()
+                            .map(|field| (field.label.as_str(), field.value.as_str()))
+                            .collect();
+                        let token = format!("token {method}");
+                        let expected = if index > 0 {
+                            vec![("Token", token.as_str())]
+                        } else {
+                            vec![]
+                        };
+                        assert_eq!(fields, expected);
                     }
                     Ok(())
                 })

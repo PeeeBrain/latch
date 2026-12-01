@@ -94,6 +94,7 @@ impl Workspace {
         let encrypted = aead::encrypt(&session.key, &json)?;
 
         let mut vault = storage.read()?;
+        vault.version = super::VAULT_VERSION.to_string();
         vault.data = encrypted;
         storage.write(&vault)
     }
@@ -184,6 +185,7 @@ mod tests {
             icon_url: None,
             totp_secret: None,
             alias_provider_id: None,
+            fields: Vec::new(),
         });
         let first_session = workspace.session_id().unwrap();
         let start = workspace.last_activity().unwrap();

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- A Credential's username is optional.
+- Vaults now save as version 3, which can hold Custom Fields (labeled secrets such as access tokens) for the upcoming editor. Latch refuses to open a Vault from a newer version instead of risking its data. Builds before this one open version 3 Vaults but drop Custom Fields on their next save.
+
 ## [0.3.6] - 2026-11-15
 
 ### Added

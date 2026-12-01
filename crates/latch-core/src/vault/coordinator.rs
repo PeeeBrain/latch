@@ -198,6 +198,73 @@ mod tests {
     }
 
     #[test]
+    fn newer_vaults_are_refused_without_a_lockout_and_never_overwritten() {
+        let (_directory, storage) = password_vault("correct");
+        let path = storage.path.clone();
+        let set_version = |version: &str, reshape: bool| {
+            let mut vault: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            vault["version"] = version.into();
+            if reshape {
+                // A newer Vault may change more than its version.
+                vault["data"] = serde_json::json!({ "format": "unknown" });
+            }
+            std::fs::write(&path, vault.to_string()).unwrap();
+        };
+        assert_eq!(storage.read().unwrap().version, "3");
+        let mut coordinator = VaultCoordinator::new(storage, Workspace::new(), Box::new(|_| {}));
+
+        let original = std::fs::read(&path).unwrap();
+        set_version("4", true);
+        for _ in 0..2 {
+            assert_eq!(
+                coordinator
+                    .access(AuthCredential::Password("correct".to_string()))
+                    .unwrap_err(),
+                "This vault needs a newer version of Latch. Update Latch to open it."
+            );
+        }
+
+        std::fs::write(&path, &original).unwrap();
+        for version in ["1", "2", "3"] {
+            set_version(version, false);
+            coordinator
+                .access(AuthCredential::Password("correct".to_string()))
+                .unwrap();
+            coordinator
+                .with_vault(|storage, workspace| {
+                    workspace.persist(storage)?;
+                    workspace.lock();
+                    Ok(())
+                })
+                .unwrap();
+            let reader = VaultStorage { path: path.clone() };
+            assert_eq!(reader.read().unwrap().version, "3", "saved from {version}");
+        }
+
+        // A newer Latch replaced the Vault during this Session.
+        coordinator
+            .access(AuthCredential::Password("correct".to_string()))
+            .unwrap();
+        set_version("4", false);
+        let newer = std::fs::read(&path).unwrap();
+        let refused = "This vault needs a newer version of Latch. Update Latch to open it.";
+        coordinator
+            .with_vault(|storage, workspace| {
+                assert_eq!(workspace.persist(storage).unwrap_err(), refused);
+                assert_eq!(std::fs::read(&storage.path).unwrap(), newer);
+                assert_eq!(
+                    crate::vault::rotate::password(storage, workspace, "another password")
+                        .unwrap_err(),
+                    refused
+                );
+                assert_eq!(std::fs::read(&storage.path).unwrap(), newer);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn failed_accesses_increase_the_lockout_delay() {
         let (_directory, storage) = password_vault("correct");
         let (elapsed, mut coordinator) = coordinator_with_clock(storage);

@@ -1,4 +1,6 @@
-use super::{storage::VaultStorage, workspace::Workspace, EncryptedVault, VaultData};
+use super::{
+    storage::VaultStorage, workspace::Workspace, EncryptedVault, VaultData, VAULT_VERSION,
+};
 use crate::auth::method::AuthMethod;
 use crate::crypto::aead;
 
@@ -10,6 +12,9 @@ pub fn rotate(
     new_salt: &str,
 ) -> Result<(), String> {
     workspace.check_session()?;
+    // Never replace a Vault that a newer Latch wrote, or that was removed,
+    // during this Session.
+    storage.read()?;
 
     let vault_data = VaultData::from_workspace(workspace);
     let json = zeroize::Zeroizing::new(
@@ -19,7 +24,7 @@ pub fn rotate(
     let encrypted = aead::encrypt(new_key, &json)?;
 
     let vault = EncryptedVault {
-        version: "2".to_string(),
+        version: VAULT_VERSION.to_string(),
         kdf: new_method.vault_tag().to_string(),
         salt: new_salt.to_string(),
         data: encrypted,
@@ -123,6 +128,7 @@ mod tests {
                     icon_url: None,
                     totp_secret: None,
                     alias_provider_id: None,
+                    fields: Vec::new(),
                 }],
                 alias_configs: vec![],
                 default_provider_id: None,
@@ -185,6 +191,7 @@ mod tests {
                 icon_url: None,
                 totp_secret: Some("JBSWY3DPEHPK3PXP".into()),
                 alias_provider_id: Some("simplelogin".into()),
+                fields: Vec::new(),
             }],
             alias_configs: vec![AliasConfig {
                 provider_id: "simplelogin".into(),
@@ -220,6 +227,7 @@ mod tests {
         workspace.lock();
         assert!(super::super::access::access(&storage, &mut workspace, &old_key).is_err());
         let header = storage.read().unwrap();
+        assert_eq!(header.version, VAULT_VERSION);
         let new_key = Authenticator::derive_key(
             AuthCredential::Password("a replacement password".into()),
             &header.kdf,
