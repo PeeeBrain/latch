@@ -4340,7 +4340,7 @@ dependencies = [
 
 [[package]]
 name = "latch-core"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -4368,7 +4368,7 @@ dependencies = [
 
 [[package]]
 name = "latch-desktop"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "ashpd",
  "cargo-packager-updater",
