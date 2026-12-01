@@ -251,8 +251,7 @@ fn open(vault: &Path, out: PathBuf, (width, height): (f32, f32)) -> Driver {
         vault: vault.to_path_buf(),
         shots: 0,
     };
-    // A real Command Palette is the active window while the user types.
-    driver.act(|window, _| window.activate_window());
+    driver.settle();
     driver
 }
 

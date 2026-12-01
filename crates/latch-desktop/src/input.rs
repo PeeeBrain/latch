@@ -97,6 +97,12 @@ impl TextInput {
             self.set_masked(!self.masked, cx);
         }
     }
+    /// Masks a shown editable secret again.
+    pub fn hide(&mut self, cx: &mut Context<Self>) {
+        if self.secret && !self.read_only && !self.masked {
+            self.set_masked(true, cx);
+        }
+    }
     pub fn composing(&self) -> bool {
         self.marked_range.is_some()
     }
@@ -115,7 +121,7 @@ impl TextInput {
             offset
         }
     }
-    fn display_text(&self) -> SharedString {
+    pub(crate) fn display_text(&self) -> SharedString {
         if self.masked {
             "•".repeat(self.content.encode_utf16().count()).into()
         } else {
@@ -796,11 +802,12 @@ impl TextInput {
     fn peek_toggle(&self, palette: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = palette.color(Color::Muted);
         let text = palette.color(Color::InputText);
-        let (icon, label) = if self.masked {
-            (ui::Icon::Eye, "Show secret")
+        let (icon, verb) = if self.masked {
+            (ui::Icon::Eye, "Show")
         } else {
-            (ui::Icon::EyeOff, "Hide secret")
+            (ui::Icon::EyeOff, "Hide")
         };
+        let label = format!("{verb} {}", self.placeholder);
         div()
             .id("peek")
             .flex_shrink_0()
@@ -829,12 +836,8 @@ impl Render for TextInput {
         let focus = palette.color(Color::Focus);
         let bare = self.bare;
         let peek = self.secret && !self.read_only;
-        // A shown secret hides again once its field or the window loses focus;
-        // both redraw the window.
-        if peek
-            && !self.masked
-            && !(window.is_window_active() && self.focus_handle.is_focused(window))
-        {
+        // A shown secret hides again once its field loses focus, which redraws.
+        if peek && !self.masked && !self.focus_handle.is_focused(window) {
             self.masked = true;
             self.last_layout = None;
         }
@@ -1041,8 +1044,6 @@ mod tests {
         let shown = |cx: &mut gpui_kit::VisualTestContext| {
             input.read_with(cx, |input, _| input.display_text())
         };
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
         input.update(cx, |input, cx| input.set_value("hunter2".into(), cx));
         input.update(cx, |input, _| input.selected_range = 1..3);
         cx.update(|window, cx| window.click("peek", cx));
@@ -1054,11 +1055,7 @@ mod tests {
         );
         cx.update(|window, cx| window.press("ctrl-shift-h", cx));
         assert_eq!(shown(cx), "•••••••");
-        // Leaving the window, or a new value, hides a shown secret again.
-        cx.update(|window, cx| window.press("ctrl-shift-h", cx));
-        cx.deactivate_window();
-        cx.update(|window, cx| window.render_frame(cx));
-        assert_eq!(shown(cx), "•••••••");
+        // A new value hides a shown secret again.
         cx.update(|window, cx| window.press("ctrl-shift-h", cx));
         input.update(cx, |input, cx| input.set_value("hunter3".into(), cx));
         assert_eq!(shown(cx), "•••••••");
