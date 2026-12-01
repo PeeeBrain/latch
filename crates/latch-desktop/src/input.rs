@@ -7,9 +7,9 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, KeyDownEvent,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill,
-    point, prelude::*, px, relative, size,
+    KeyUpEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    Pixels, Point, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle,
+    Window, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 use zeroize::Zeroizing;
@@ -52,6 +52,8 @@ pub struct TextInput {
     last_bounds: Option<Bounds<Pixels>>,
     scroll: Pixels,
     is_selecting: bool,
+    /// Ctrl/Cmd+Shift+H is down; X11 reports its repeats as fresh presses.
+    peek_held: bool,
 }
 
 impl TextInput {
@@ -71,6 +73,7 @@ impl TextInput {
             last_bounds: None,
             scroll: px(0.),
             is_selecting: false,
+            peek_held: false,
         }
     }
     /// Borderless, larger variant for the shell header search.
@@ -98,7 +101,8 @@ impl TextInput {
     }
 
     /// Ctrl/Cmd+Shift+H toggles an editable secret once per press; a held
-    /// key's repeats are swallowed so release timing never decides the state.
+    /// key's repeats are swallowed until H is released, so release timing
+    /// never decides the state.
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = &keystroke.modifiers;
@@ -110,13 +114,22 @@ impl TextInput {
             && !modifiers.alt
         {
             cx.stop_propagation();
-            if !event.is_held {
+            if !event.is_held && !self.peek_held {
+                self.peek_held = true;
                 self.toggle_mask(cx);
             }
         }
     }
+
+    fn on_key_up(&mut self, event: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        if event.keystroke.key == "h" {
+            self.peek_held = false;
+        }
+    }
     /// Masks a shown editable secret again.
     pub fn hide(&mut self, cx: &mut Context<Self>) {
+        // Its key-up may go to another window.
+        self.peek_held = false;
         if self.secret && !self.read_only && !self.masked {
             self.set_masked(true, cx);
         }
@@ -865,9 +878,13 @@ impl Render for TextInput {
         let bare = self.bare;
         let peek = self.secret && !self.read_only;
         // A shown secret hides again once its field loses focus, which redraws.
-        if peek && !self.masked && !self.focus_handle.is_focused(window) {
-            self.masked = true;
-            self.last_layout = None;
+        if peek && !self.focus_handle.is_focused(window) {
+            // Its key-up went elsewhere.
+            self.peek_held = false;
+            if !self.masked {
+                self.masked = true;
+                self.last_layout = None;
+            }
         }
         div()
             .flex()
@@ -904,6 +921,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_key_up(cx.listener(Self::on_key_up))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -1081,12 +1099,19 @@ mod tests {
         );
         cx.update(|window, cx| window.press("secondary-shift-h", cx));
         assert_eq!(shown(cx), "•••••••");
-        // Holding the chord toggles once, not once per repeat.
-        cx.simulate_event(KeyDownEvent {
-            keystroke: gpui_kit::Keystroke::parse("secondary-shift-h").unwrap(),
-            is_held: true,
-            prefer_character_input: false,
-        });
+        // Holding the chord toggles once, not once per repeat, including X11
+        // repeats that arrive as fresh presses.
+        let chord = gpui_kit::Keystroke::parse("secondary-shift-h").unwrap();
+        for is_held in [false, true, false] {
+            cx.simulate_event(KeyDownEvent {
+                keystroke: chord.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+        }
+        assert_eq!(shown(cx), "hunter2");
+        cx.simulate_event(KeyUpEvent { keystroke: chord });
+        cx.update(|window, cx| window.press("secondary-shift-h", cx));
         assert_eq!(shown(cx), "•••••••");
         // A new value hides a shown secret again.
         cx.update(|window, cx| window.press("secondary-shift-h", cx));
