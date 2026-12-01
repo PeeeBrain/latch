@@ -53,6 +53,7 @@ jobs:
     steps:
       - name: Skip Defender scans of build output
         if: runner.os == 'Windows'
+        shell: pwsh
         run: Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
       - uses: actions/checkout@v6
         with:
@@ -120,6 +121,7 @@ jobs:
     steps:
       - name: Skip Defender scans of build output
         if: runner.os == 'Windows'
+        shell: pwsh
         run: Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
       - uses: actions/checkout@v6
         with:
