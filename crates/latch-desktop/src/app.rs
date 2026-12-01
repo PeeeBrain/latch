@@ -143,12 +143,24 @@ enum PaletteItem {
     Copy(Copyable),
 }
 impl PaletteItem {
-    /// Whether a lowercase filter finds this row. A Custom Field also matches
-    /// without its display quotes, so "copy write" finds Copy “Write token”.
-    fn matches(&self, filter: &str) -> bool {
-        self.label().to_lowercase().contains(filter)
-            || matches!(self, Self::Copy(Copyable::Field(label))
-                if format!("copy {}", label.to_lowercase()).contains(filter))
+    /// How well a lowercase filter finds this row, best first: its exact name,
+    /// a Custom Field's exact name without display quotes, then any part of
+    /// either, so "copy write" finds Copy “Write token”. `None` is no match.
+    fn rank(&self, filter: &str) -> Option<u8> {
+        let shown = self.label().to_lowercase();
+        let raw = match self {
+            Self::Copy(Copyable::Field(label)) => Some(format!("copy {}", label.to_lowercase())),
+            _ => None,
+        };
+        if shown == filter {
+            Some(0)
+        } else if raw.as_deref() == Some(filter) {
+            Some(1)
+        } else if shown.contains(filter) || raw.is_some_and(|raw| raw.contains(filter)) {
+            Some(2)
+        } else {
+            None
+        }
     }
     fn label(&self) -> SharedString {
         match self {
@@ -1150,6 +1162,8 @@ impl Latch {
             .to_owned();
         self.action_query
             .update(cx, |query, cx| query.set_value(filter, cx));
+        // The first row is Enter's target, so it starts in view.
+        self.palette_scroll.set_offset(point(px(0.), px(0.)));
         self.page = Page::Actions;
         // The palette owns the keyboard while it is open: typing filters it,
         // and Tab cycles only its own stops.
@@ -1282,11 +1296,14 @@ impl Latch {
             )
             .chain(rest.iter().map(PaletteItem::Command))
             .enumerate()
-            .filter(|(_, item)| item.matches(&filter))
+            .filter_map(|(index, item)| Some((item.rank(&filter)?, index, item)))
             .collect::<Vec<_>>();
         // An exact name leads, so Enter runs the row the query spells out.
-        items.sort_by_key(|(_, item)| item.label().to_lowercase() != filter);
+        items.sort_by_key(|(rank, ..)| *rank);
         items
+            .into_iter()
+            .map(|(_, index, item)| (index, item))
+            .collect()
     }
     fn run_palette_item(&mut self, item: PaletteItem, window: &mut Window, cx: &mut Context<Self>) {
         match item {
