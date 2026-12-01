@@ -1272,7 +1272,7 @@ impl Latch {
             .position(|command| command.id == "totp")
             .map_or(COMMANDS.len(), |index| index + 1);
         let (copies, rest) = COMMANDS.split_at(split);
-        copies
+        let mut items = copies
             .iter()
             .map(PaletteItem::Command)
             .chain(
@@ -1283,7 +1283,10 @@ impl Latch {
             .chain(rest.iter().map(PaletteItem::Command))
             .enumerate()
             .filter(|(_, item)| item.matches(&filter))
-            .collect()
+            .collect::<Vec<_>>();
+        // An exact name leads, so Enter runs the row the query spells out.
+        items.sort_by_key(|(_, item)| item.label().to_lowercase() != filter);
+        items
     }
     fn run_palette_item(&mut self, item: PaletteItem, window: &mut Window, cx: &mut Context<Self>) {
         match item {

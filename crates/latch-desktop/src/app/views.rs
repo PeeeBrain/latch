@@ -763,14 +763,20 @@ impl Latch {
                         .child(self.reveal(value_stop))
                         .child(value.clone()),
                 );
-            let remove = self.button(
-                SharedString::from(format!("remove-field-{index}")),
-                Some(Icon::Trash),
-                "Remove",
-                ButtonKind::Ghost,
-                move |this, window, cx| this.remove_custom_field(index, window, cx),
-                cx,
-            );
+            let name = match label.read(cx).value().trim() {
+                "" => format!("field {}", index + 1),
+                name => name.to_owned(),
+            };
+            let remove = self
+                .button(
+                    SharedString::from(format!("remove-field-{index}")),
+                    Some(Icon::Trash),
+                    "Remove",
+                    ButtonKind::Ghost,
+                    move |this, window, cx| this.remove_custom_field(index, window, cx),
+                    cx,
+                )
+                .accessibility_label(format!("Remove {name}"));
             form = form.child(self.form_row(
                 p,
                 if index == 0 { "Fields" } else { "" },
