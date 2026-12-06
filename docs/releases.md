@@ -8,7 +8,7 @@ CI classifies changes using `.github/ci-filters.yml`. Rust source, dependency, a
 
 Installer resources, desktop packaging configuration, and release workflow/script changes also generate unsigned installers in those same native jobs. There is no separate PR packaging matrix or second release build. For any other change that needs installer testing, dispatch CI with `package` enabled, or dispatch Native GPUI packages with its default `package` option. Enable `sign` there for a signed rehearsal.
 
-Only push CI on `main` writes caches: one Rust cache per job (`native-validate`, `native-compat`, `native-release`) plus the Linux apt cache. PRs, manual runs, and releases restore them without writing competing copies, and main pushes are never cancelled so these writes always land. Cargo Packager 0.11.8 has its own binary cache, independent of Latch's lockfile. The first main run after a cache key change is cold; later runs reuse its dependencies. Cache hits and keys appear in the cache action logs. No scheduled cache-warming builds are needed.
+Only push CI on `main` writes caches: one Rust cache per job (`native-validate`, `native-compat`, `native-release`). PRs, manual runs, and releases restore them without writing competing copies, and main pushes are never cancelled so these writes always land. Cargo Packager 0.11.8 has its own binary cache, independent of Latch's lockfile. The first main run after a cache key change is cold; later runs reuse its dependencies. Cache hits and keys appear in the cache action logs. No scheduled cache-warming builds are needed.
 
 ## Before tagging
 
