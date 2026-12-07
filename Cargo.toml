@@ -2,3 +2,14 @@
 members = ["crates/latch-core", "crates/latch-desktop"]
 default-members = ["crates/latch-core", "crates/latch-desktop"]
 resolver = "2"
+
+# Tests run real PBKDF2 and Argon2 key derivation, which dominate test time unoptimized.
+# Dev and test builds only; release builds are unaffected.
+[profile.dev.package]
+aes.opt-level = 3
+aes-gcm.opt-level = 3
+argon2.opt-level = 3
+blake2.opt-level = 3
+hmac.opt-level = 3
+pbkdf2.opt-level = 3
+sha2.opt-level = 3
