@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- On Linux, a D-Bus message with an unknown header field can no longer cut Latch off from D-Bus (zbus 5.19.1, RUSTSEC-2026-0724).
+
 ## [0.3.7] - 2026-12-02
 
 ### Added
