@@ -166,6 +166,8 @@ cargo run -p latch-desktop --locked
 
 This builds and launches a debug build. Restart the command after changing code; an old executable keeps running the old code.
 
+Development builds leave out debug information to save disk space. For full debugger symbols, set `CARGO_PROFILE_DEV_DEBUG=2` for that command, or `line-tables-only` for just file names and line numbers in backtraces. Switching recompiles the dependencies.
+
 By default this opens your real vault. For UI work, point debug builds at a throwaway vault with `LATCH_DEV_VAULT`, and create its folder first. A missing vault starts setup, and appearance settings live beside whichever vault is open.
 
 ```sh
