@@ -3,6 +3,11 @@ members = ["crates/latch-core", "crates/latch-desktop"]
 default-members = ["crates/latch-core", "crates/latch-desktop"]
 resolver = "2"
 
+# No debug info: dev and test builds are about half the size. Opt back in for a debugger
+# with CARGO_PROFILE_DEV_DEBUG=2 (see README > Run from source).
+[profile.dev]
+debug = 0
+
 # Tests run real PBKDF2 and Argon2 key derivation, which dominate test time unoptimized.
 # Dev and test builds only; release builds are unaffected.
 [profile.dev.package]
